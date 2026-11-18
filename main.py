@@ -6,7 +6,7 @@ from time import monotonic_ns
 import cv2
 import mediapipe as mp
 
-from gesture_keys import HeldKeys, parse_binding
+from gesture_keys import GestureKeys, parse_binding
 
 
 WINDOW = "AirGameController - Gesture Recognizer"
@@ -37,8 +37,8 @@ def draw_gestures(frame, result):
                     0.65, (255, 255, 255), 1, cv2.LINE_AA)
 
 
-def run_camera(camera_index, model_path, held_keys):
-    quit_keys = (27,) if any(key == "Q" for _, key in held_keys.bindings) else (27, ord("q"))
+def run_camera(camera_index, model_path, gesture_keys):
+    quit_keys = (27,) if any(key == "Q" for _, key, _ in gesture_keys.bindings) else (27, ord("q"))
     latest_result = None
     result_lock = Lock()
 
@@ -80,7 +80,7 @@ def run_camera(camera_index, model_path, held_keys):
                 if snapshot is not None and timestamp_ms - snapshot[0] <= 500:
                     result = snapshot[1]
 
-                held_keys.update(result)
+                gesture_keys.update(result, timestamp_ms)
                 preview = cv2.flip(frame, 1)
                 draw_gestures(preview, result)
                 cv2.imshow(WINDOW, preview)
@@ -97,11 +97,11 @@ def main():
     parser = argparse.ArgumentParser(description="Recognize hand gestures from a webcam.")
     parser.add_argument("--camera", type=int, default=0, help="Webcam device index (default: 0).")
     parser.add_argument("--model", type=Path, default=DEFAULT_MODEL, help="Path to a gesture recognizer .task model.")
-    parser.add_argument("--bind", action="append", default=[], metavar="GESTURE=KEY",
-                        help="Hold a key while a gesture is detected. Repeat for multiple bindings.")
+    parser.add_argument("--bind", action="append", default=[], metavar="GESTURE=KEY[:MODE]",
+                        help="Bind a gesture to a key in hold, tap, or repeat mode (default: repeat).")
     args = parser.parse_args()
     try:
-        held_keys = HeldKeys([parse_binding(binding) for binding in args.bind])
+        gesture_keys = GestureKeys([parse_binding(binding) for binding in args.bind])
     except ValueError as error:
         parser.error(str(error))
     if not args.model.is_file():
@@ -109,9 +109,9 @@ def main():
 
     try:
         try:
-            run_camera(args.camera, args.model, held_keys)
+            run_camera(args.camera, args.model, gesture_keys)
         finally:
-            held_keys.release(held_keys.held)
+            gesture_keys.release(gesture_keys.held)
     except (RuntimeError, OSError, ValueError, cv2.error) as error:
         parser.exit(1, f"{error}\n")
     except KeyboardInterrupt:

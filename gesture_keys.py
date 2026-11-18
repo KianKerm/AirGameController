@@ -62,7 +62,9 @@ def send_key(key, pressed):
 
 
 def parse_binding(value):
-    gesture, _, key = value.partition("=")
+    gesture, _, action = value.partition("=")
+    key, separator, mode = action.partition(":")
+    mode = mode.strip().lower() if separator else "repeat"
     gesture = gesture.strip().lower()
     key = key.strip().upper()
     if gesture not in {name.lower() for name in GESTURES} or key not in KEY_CODES:
@@ -70,16 +72,28 @@ def parse_binding(value):
             f"Invalid binding {value!r}. Use GESTURE=KEY with a letter, digit, SPACE, or arrow name. "
             f"Gestures: {', '.join(GESTURES)}."
         )
-    return gesture, key
+    if mode not in ("hold", "tap", "repeat"):
+        raise ValueError(f"Invalid mode {mode!r}. Choose hold, tap, or repeat.")
+    return gesture, key, mode
 
 
-class HeldKeys:
+KEY_DOWN_MS = 40
+KEY_UP_MS = 80
+
+
+class GestureKeys:
     def __init__(self, bindings, emit=send_key):
         self.bindings = bindings
+        self.modes = {}
+        for _, key, mode in bindings:
+            if self.modes.setdefault(key, mode) != mode:
+                raise ValueError(f"All bindings for {key} must use the same mode.")
         self.emit = emit
+        self.active = set()
         self.held = set()
+        self.next_transition = {}
 
-    def update(self, result):
+    def update(self, result, timestamp_ms):
         active_gestures = set()
         if result is not None:
             active_gestures = {
@@ -87,11 +101,35 @@ class HeldKeys:
                 for categories in result.gestures
                 if categories and categories[0].category_name
             }
-        desired = {key for gesture, key in self.bindings if gesture in active_gestures}
-        self.release(self.held - desired)
-        for key in sorted(desired - self.held):
-            self.emit(key, True)
-            self.held.add(key)
+        desired = {key for gesture, key, _ in self.bindings if gesture in active_gestures}
+        newly_active = desired - self.active
+        self.active = desired
+
+        for key, mode in self.modes.items():
+            if mode == "tap":
+                if key in self.held and timestamp_ms >= self.next_transition[key]:
+                    self.release({key})
+                if key in newly_active and key not in self.held:
+                    self.press(key)
+                    self.next_transition[key] = timestamp_ms + KEY_DOWN_MS
+            elif key not in desired:
+                self.release(self.held & {key})
+                self.next_transition.pop(key, None)
+            elif mode == "hold":
+                if key not in self.held:
+                    self.press(key)
+            elif timestamp_ms >= self.next_transition.get(key, timestamp_ms):
+                if key in self.held:
+                    self.release({key})
+                    self.next_transition[key] = timestamp_ms + KEY_UP_MS
+                else:
+                    self.press(key)
+                    self.next_transition[key] = timestamp_ms + KEY_DOWN_MS
+
+    def press(self, key):
+        self.emit(key, True)
+        self.held.add(key)
+
 
     def release(self, keys):
         first_error = None
