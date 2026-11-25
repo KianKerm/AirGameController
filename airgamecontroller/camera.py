@@ -58,9 +58,10 @@ def smoke_recognition():
 
 
 class Camera:
-    def __init__(self, index, capture_factory=cv2.VideoCapture, classifier=None):
+    def __init__(self, index, capture_factory=cv2.VideoCapture, classifier=None, *, capture_landmarks=False):
         self.index = index
         self.classifier = classifier
+        self.capture_landmarks = capture_landmarks
         self.capture_factory = capture_factory
         self.stop_requested = Event()
         self.lock = Lock()
@@ -83,6 +84,8 @@ class Camera:
             return
         if self.classifier is not None:
             result = custom_prediction(result, self.classifier)
+        elif self.capture_landmarks:
+            result = usable_hand(result)
         with self.lock:
             self.latest = timestamp, image.numpy_view().copy(), result
             self.status = "Camera active"
@@ -94,9 +97,10 @@ class Camera:
             camera = self.capture_factory(self.index)
             if not camera.isOpened():
                 raise RuntimeError(f"Could not open camera {self.index}. Check its connection and permissions.")
-            factory = create_recognizer if self.classifier is None else create_landmarker
+            uses_landmarks = self.classifier is not None or self.capture_landmarks
+            factory = create_landmarker if uses_landmarks else create_recognizer
             with factory(self.on_result) as task:
-                submit = task.recognize_async if self.classifier is None else task.detect_async
+                submit = task.detect_async if uses_landmarks else task.recognize_async
                 timestamp = -1
                 while not self.stop_requested.is_set():
                     ok, frame = camera.read()

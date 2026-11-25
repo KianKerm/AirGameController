@@ -4,9 +4,27 @@ from collections import Counter
 from hashlib import sha256
 import json
 from time import perf_counter
+from uuid import uuid4
 
-from airgamecontroller.custom_models import activate_model, read_model
+import cv2
+
+from airgamecontroller.custom_models import activate_model, read_model, write_json
 from airgamecontroller.pose_classifier import NEUTRAL, SIDES, PoseClassifier
+
+
+def record_sample(folder, label, frame, points, side, policy):
+    folder.mkdir(parents=True, exist_ok=True)
+    sample = folder / uuid4().hex
+    image = sample.with_suffix(".jpg")
+    encoded, jpg = cv2.imencode(".jpg", frame)
+    if not encoded:
+        raise RuntimeError("Could not encode the captured image.")
+    try:
+        image.write_bytes(jpg.tobytes())
+        write_json(sample.with_suffix(".json"), {"label": label, "points": points, "side": side, "policy": policy})
+    except (OSError, ValueError):
+        image.unlink(missing_ok=True)
+        raise
 
 
 def load_samples(folder):
@@ -37,10 +55,12 @@ def train(samples_folder, model_path, mirror_from=None, augmentation="basic"):
     groups = [group for sides in classifier.examples.values() for group in sides.values()]
     originals = sum(group.shape[0] for group in groups)
     variants = sum(group.shape[0] * group.shape[1] for group in groups)
-    print(f"Saved {len(groups)} label/hand groups using {originals}/{len(samples)} captures and "
-          f"{variants - originals} generated variants ({augmentation}) to {model_path}")
-    print(f"CPU timings: read {read_finished - start:.3f}s, fit {trained - read_finished:.3f}s, "
-          f"save {finished - trained:.3f}s, total {finished - start:.3f}s")
+    return (
+        f"Saved {len(groups)} label/hand groups using {originals}/{len(samples)} captures and "
+        f"{variants - originals} generated variants ({augmentation}) to {model_path}\n"
+        f"CPU timings: read {read_finished - start:.3f}s, fit {trained - read_finished:.3f}s, "
+        f"save {finished - trained:.3f}s, total {finished - start:.3f}s"
+    )
 
 
 def evaluate(model_path, samples_folder):
@@ -60,17 +80,18 @@ def evaluate(model_path, samples_folder):
         prediction = classifier.predict(points, side) or NEUTRAL
         counts[label, side, prediction] += 1
 
-    print(f"Evaluation: {len(samples)} held-out captures ({classifier.augmentation} augmentation)")
+    lines = [f"Evaluation: {len(samples)} held-out captures ({classifier.augmentation} augmentation)"]
     for (label, side, prediction), count in sorted(counts.items()):
-        print(f"  {side}: {label} -> {prediction}: {count}")
+        lines.append(f"  {side}: {label} -> {prediction}: {count}")
     correct = sum(count for (label, _, prediction), count in counts.items() if label == prediction)
     neutral = sum(count for (label, _, _), count in counts.items() if label == NEUTRAL)
     false_triggers = sum(count for (label, _, prediction), count in counts.items()
                          if label == NEUTRAL and prediction != NEUTRAL)
     neutral_report = f"{false_triggers}/{neutral}" if neutral else "not tested"
-    print(f"Correct: {correct}/{len(samples)} | Neutral false triggers: {neutral_report}")
+    lines.append(f"Correct: {correct}/{len(samples)} | Neutral false triggers: {neutral_report}")
     seen = {(label, side) for label, side, _ in counts}
     missing = [f"{label}/{side}" for label, policy in classifier.policies.items()
                for side in SIDES if policy in ("either", side) and (label, side) not in seen]
     if missing:
-        print(f"Missing test coverage: {', '.join(missing)}")
+        lines.append(f"Missing test coverage: {', '.join(missing)}")
+    return "\n".join(lines)

@@ -2,43 +2,26 @@
 
 import argparse
 from pathlib import Path
-import re
 from threading import Lock
 from time import monotonic_ns
-from uuid import uuid4
 
 import cv2
 import mediapipe as mp
 
-from airgamecontroller.custom_models import local_data, read_model, restore_model, write_json
+from airgamecontroller.custom_models import local_data, model_identifier, model_path, read_model, restore_model
 from airgamecontroller.hand_landmarks import create_landmarker, usable_hand
 from airgamecontroller.pose_classifier import AUGMENTATIONS, HAND_POLICIES, MIN_SAMPLES, NEUTRAL, SIDES
-from airgamecontroller.training import evaluate, train
+from airgamecontroller.training import evaluate, record_sample, train
 
 
 WINDOW = "AirGameController - Custom gestures"
 
 
 def identifier(value):
-    value = value.strip().lower().replace(" ", "-")
-    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,39}", value):
-        raise argparse.ArgumentTypeError("Use 1-40 letters, digits, hyphens, or underscores.")
-    return value
-
-
-def record_sample(folder, label, frame, points, side, policy):
-    folder.mkdir(parents=True, exist_ok=True)
-    sample = folder / uuid4().hex
-    image = sample.with_suffix(".jpg")
-    encoded, jpg = cv2.imencode(".jpg", frame)
-    if not encoded:
-        raise RuntimeError("Could not encode the captured image.")
     try:
-        image.write_bytes(jpg.tobytes())
-        write_json(sample.with_suffix(".json"), {"label": label, "points": points, "side": side, "policy": policy})
-    except (OSError, ValueError):
-        image.unlink(missing_ok=True)
-        raise
+        return model_identifier(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from error
 
 
 def run_camera(index, on_frame, capture=False):
@@ -156,8 +139,7 @@ def main():
     commands.add_parser("preview", help="Show custom predictions from the webcam.")
     args = parser.parse_args()
     samples = args.data_dir / "samples" / args.profile
-    suffix = f"-mirror-{args.mirror_from}" if args.mirror_from else ""
-    model = args.data_dir / "models" / args.profile / f"landmark-classifier{suffix}.json"
+    model = model_path(args.data_dir, args.profile, args.mirror_from)
 
     try:
         if args.command == "record":
@@ -168,11 +150,11 @@ def main():
                 parser.error(f"--count must be at least {minimum} for --hand {args.hand}.")
             record(args.camera, samples, args.label, args.count, args.hand)
         elif args.command == "train":
-            train(samples, model, args.mirror_from, args.augmentation)
+            print(train(samples, model, args.mirror_from, args.augmentation))
         elif args.command == "evaluate":
             if args.samples_profile == args.profile:
                 parser.error("Use a separately recorded profile for evaluation.")
-            evaluate(model, args.data_dir / "samples" / args.samples_profile)
+            print(evaluate(model, args.data_dir / "samples" / args.samples_profile))
         elif args.command == "restore":
             restore_model(model)
             print(f"Restored previous checkpoint to {model}")

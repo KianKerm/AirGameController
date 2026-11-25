@@ -16,6 +16,7 @@ from airgamecontroller.bindings import BindingsPage
 from airgamecontroller.camera import Camera, CustomPrediction, MODEL_ASSET, RESULT_TIMEOUT_MS, now_ms, smoke_recognition
 from airgamecontroller.controls import GameControls, HOTKEY_TEXT, StopEventFilter, WindowsInput
 from airgamecontroller.custom_models import local_data, read_model
+from airgamecontroller.training_ui import TrainingPage
 
 
 PAGES = ("Play", "Gestures", "Bindings", "Settings")
@@ -49,9 +50,10 @@ class MainWindow(QMainWindow):
         self.pages = QStackedWidget()
         self.pages.addWidget(self.make_play_page())
 
-        gestures = QLabel("Train custom gestures with the capture CLI, then select the model in Play.")
-        gestures.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.pages.addWidget(gestures)
+        self.training = TrainingPage(self.camera_index.value, self.play_camera_active,
+                                     data_root=self.model_root.parent)
+        self.training.models_changed.connect(self.refresh_models)
+        self.pages.addWidget(self.training)
         self.pages.addWidget(self.bindings)
 
         settings = QWidget()
@@ -155,7 +157,13 @@ class MainWindow(QMainWindow):
         self.model_picker.setCurrentIndex(max(index, 0))
         self.model_picker.blockSignals(False)
 
+    def play_camera_active(self):
+        return self.camera is not None and self.camera.thread.is_alive()
+
     def toggle_camera(self):
+        if self.training.capture_active():
+            self.statusBar().showMessage("Wait for the capture camera to stop before starting Play.")
+            return
         if self.camera and self.camera.thread.is_alive():
             self.disarm()
             self.camera.stop()
@@ -275,6 +283,10 @@ class MainWindow(QMainWindow):
         self.gestures.setText("  |  ".join(labels) or "No hands detected")
 
     def closeEvent(self, event):
+        if self.training.busy():
+            self.statusBar().showMessage("Wait for training or evaluation to finish before closing.")
+            event.ignore()
+            return
         self.timer.stop()
         self.controls.disarm()
         if self.hotkey_ready:
