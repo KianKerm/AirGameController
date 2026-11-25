@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
 
 from airgamecontroller.camera import Camera, RESULT_TIMEOUT_MS, now_ms
 from airgamecontroller.custom_models import (
-    available_models, delete_model, local_data, model_identifier, model_path, restore_model,
+    available_models, delete_model, local_data, model_identifier, model_path, read_model, remove_generated, restore_model,
 )
 from airgamecontroller.pose_classifier import MIN_SAMPLES, NEUTRAL, SIDES
 from airgamecontroller.training import delete_gesture_samples, record_sample, sample_counts, sample_records, train
@@ -189,7 +189,9 @@ class TrainingPage(QWidget):
         self.job = None
 
         names = QFormLayout()
-        self.profile = QLineEdit("test")
+        self.profile = QComboBox()
+        self.new_name = QLineEdit()
+        self.new_name.setPlaceholderText("Name your model")
         self.label = QLineEdit()
         self.label.setPlaceholderText("Example: pinch")
         self.policy = QComboBox()
@@ -203,17 +205,23 @@ class TrainingPage(QWidget):
         self.augmentation.addItem("Basic (in-plane rotations)", "basic")
         self.augmentation.addItem("Viewpoint (three-axis rotations)", "viewpoint")
         self.augmentation.setCurrentIndex(1)
+        self.generated_count = QSpinBox()
+        self.generated_count.setRange(0, 10000)
+        self.generated_count.setValue(100)
         self.mirror = QComboBox()
         self.mirror.addItem("Use captured hands", None)
         for side in SIDES:
             self.mirror.addItem(f"Mirror from {side} (experimental)", side)
         for title, widget in (
-            ("Training profile", self.profile),
+            ("Training profile", self.profile), ("New model name", self.new_name),
             ("Capture label", self.label), ("Capture hand", self.policy),
             ("Training samples per gesture", self.count), ("Augmentation", self.augmentation),
-            ("Hand matching", self.mirror),
+            ("Generated training samples (total)", self.generated_count), ("Hand matching", self.mirror),
         ):
             names.addRow(title, widget)
+
+        self.controls = (self.profile, self.new_name, self.label, self.policy,
+                         self.count, self.augmentation, self.generated_count, self.mirror,)
 
         layout = QVBoxLayout(self)
         layout.addLayout(names)
@@ -230,18 +238,25 @@ class TrainingPage(QWidget):
                 row.addWidget(button)
                 self.buttons.append(button)
             layout.addLayout(row)
-        self.samples = QTableWidget(0, 3)
-        self.samples.setHorizontalHeaderLabels(["Gesture", "Training samples", "Holdout samples"])
+        self.samples = QTableWidget(0, 4)
+        self.samples.setHorizontalHeaderLabels(
+            ["Gesture", "Training samples", "Generated training samples", "Holdout samples"],
+        )
         self.samples.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.samples.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.samples.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.samples.horizontalHeader().setStretchLastSection(True)
         self.samples.setMinimumHeight(100)
         layout.addWidget(self.samples, 1)
-        remove_samples = QPushButton("Delete selected gesture samples")
+        sample_actions = QHBoxLayout()
+        remove_samples = QPushButton("Delete captured samples")
         remove_samples.clicked.connect(self.remove_samples)
-        self.buttons.append(remove_samples)
-        layout.addWidget(remove_samples)
+        remove_variants = QPushButton("Delete generated samples")
+        remove_variants.clicked.connect(self.remove_variants)
+        for button in (remove_samples, remove_variants):
+            self.buttons.append(button)
+            sample_actions.addWidget(button)
+        layout.addLayout(sample_actions)
 
         model_row = QHBoxLayout()
         self.saved_models = QComboBox()
@@ -257,25 +272,60 @@ class TrainingPage(QWidget):
         self.results.setReadOnly(True)
         self.results.setPlaceholderText("Training time, evaluation scores, and model status appear here.")
         layout.addWidget(self.results, 1)
-        self.profile.editingFinished.connect(self.refresh_samples)
-        self.refresh_samples()
+        self.profile.currentIndexChanged.connect(self.profile_changed)
+        self.new_name.editingFinished.connect(self.refresh_samples)
+        self.mirror.currentIndexChanged.connect(self.refresh_samples)
+        self.augmentation.currentIndexChanged.connect(self.augmentation_changed)
+        self.refresh_profiles()
         self.refresh_models()
 
+    def augmentation_changed(self):
+        self.generated_count.setEnabled(self.augmentation.currentData() != "none")
+
+    def profile_name(self):
+        return self.profile.currentData() or model_identifier(self.new_name.text())
+
+    def refresh_profiles(self, preferred=None):
+        selected = preferred or self.profile.currentData()
+        names = {path.parent.name for _, path in available_models(self.data_root / "models")}
+        names.update(path.name for path in (self.data_root / "samples").glob("*") if path.is_dir())
+        self.profile.blockSignals(True)
+        self.profile.clear()
+        self.profile.addItem("New model", None)
+        for name in sorted(names):
+            self.profile.addItem(name, name)
+        self.profile.setCurrentIndex(max(self.profile.findData(selected), 0))
+        self.profile.blockSignals(False)
+        self.profile_changed()
+
+    def profile_changed(self):
+        self.new_name.setEnabled(self.profile.currentData() is None)
+        self.refresh_samples()
+
     def sample_folders(self):
-        profile = model_identifier(self.profile.text())
+        profile = self.profile_name()
         primary = self.data_root / "samples" / profile
         return primary, primary / "holdout"
 
     def refresh_samples(self):
         self.samples.setRowCount(0)
+        if self.profile.currentData() is None and not self.new_name.text().strip():
+            return
         try:
             training, holdout = map(sample_counts, self.sample_folders())
+            path = model_path(self.data_root, self.profile_name(), self.mirror.currentData())
+            generated = {}
+            if path.is_file():
+                model, _ = read_model(path)
+                generated = {label: sum(sides.values()) for label, sides in model.generated.items()}
         except (OSError, ValueError, KeyError) as error:
             self.results.setPlainText(str(error))
             return
-        for row, label in enumerate(sorted(training.keys() | holdout.keys())):
+        labels = sorted(training.keys() | holdout.keys() | generated.keys())
+        for row, label in enumerate(labels):
             self.samples.insertRow(row)
-            for col, text in enumerate((label, str(training[label]), str(holdout[label]))):
+            counts = (str(training[label]), str(generated.get(label, 0)), str(holdout[label]))
+            for col, text in enumerate((label, *counts)):
                 self.samples.setItem(row, col, QTableWidgetItem(text))
         self.samples.resizeColumnsToContents()
 
@@ -303,6 +353,27 @@ class TrainingPage(QWidget):
             self.results.setPlainText(str(error))
         self.refresh_samples()
 
+    def remove_variants(self):
+        row = self.samples.currentRow()
+        if row < 0:
+            self.results.setPlainText("Select a gesture in the sample table.")
+            return
+        if self.play_camera_active():
+            self.results.setPlainText("Stop the Play camera before changing a model.")
+            return
+        label = self.samples.item(row, 0).text()
+        if not self.confirm_delete("Delete generated samples?",
+                                   f"Remove generated samples for {label!r} from this model and its rollback checkpoint?"):
+            return
+        try:
+            path = model_path(self.data_root, self.profile_name(), self.mirror.currentData())
+            count = remove_generated(path, label)
+            self.results.setPlainText(f"Removed {count} generated samples across saved checkpoints for {label}.")
+        except (OSError, ValueError) as error:
+            self.results.setPlainText(str(error))
+        self.refresh_samples()
+        self.models_changed.emit()
+
     def remove_model(self):
         selected = self.saved_models.currentData()
         if not selected:
@@ -320,6 +391,7 @@ class TrainingPage(QWidget):
         else:
             self.results.setPlainText("Custom model deleted.")
         self.refresh_models()
+        self.refresh_profiles()
         self.models_changed.emit()
 
     def confirm_delete(self, title, message):
@@ -340,6 +412,7 @@ class TrainingPage(QWidget):
             self.results.setPlainText("Stop the Play camera and wait for it to close before recording.")
             return
         try:
+            profile = self.profile_name()
             folders = self.sample_folders()
             label = model_identifier(self.label.text())
             policy = self.policy.currentData()
@@ -361,15 +434,15 @@ class TrainingPage(QWidget):
         dialog.exec()
         training, holdout = dialog.saved
         self.results.setPlainText(f"{label}: saved {training} training and {holdout} holdout samples.")
-        self.refresh_samples()
+        self.refresh_profiles(profile if training or holdout else None)
         dialog.deleteLater()
 
     def run_job(self, title, task, refresh_models=False):
         if self.busy():
             return
         self.results.appendPlainText(title)
-        for button in self.buttons:
-            button.setEnabled(False)
+        for widget in (*self.buttons, *self.controls):
+            widget.setEnabled(False)
         self.job = TrainingJob(task, self)
         self.job.report.connect(self.show_report)
         if refresh_models:
@@ -383,34 +456,41 @@ class TrainingPage(QWidget):
 
     def refresh_after_success(self, _message, success):
         if success:
+            self.refresh_profiles(self.profile_name())
             self.refresh_models()
             self.models_changed.emit()
 
     def job_finished(self):
         self.job.deleteLater()
         self.job = None
-        for button in self.buttons:
-            button.setEnabled(True)
+        for widget in (*self.buttons, *self.controls):
+            widget.setEnabled(True)
+        self.new_name.setEnabled(self.profile.currentData() is None)
+        self.augmentation_changed()
 
     def train_model(self):
         try:
-            name = model_identifier(self.profile.text())
+            name = self.profile_name()
         except ValueError as error:
             self.results.setPlainText(str(error))
             return
         mirror = self.mirror.currentData()
         model = model_path(self.data_root, name, mirror)
         training, holdout = self.sample_folders()
-        task = partial(train, training, model, mirror, self.augmentation.currentData(), holdout_folder=holdout)
+        augmentation = self.augmentation.currentData()
+        count = self.generated_count.value() if augmentation != "none" else 0
+        task = partial(train, training, model, mirror, augmentation,
+                       holdout_folder=holdout, generated_count=count)
         self.run_job("Training and evaluating on CPU...", task, refresh_models=True)
 
     def restore(self):
         try:
-            name = model_identifier(self.profile.text())
+            name = self.profile_name()
             model = model_path(self.data_root, name, self.mirror.currentData())
             restore_model(model)
         except (OSError, ValueError) as error:
             self.results.setPlainText(str(error))
             return
         self.results.setPlainText(f"Restored the previous model for {name}. Restart Play preview to load it.")
+        self.refresh_samples()
         self.models_changed.emit()
