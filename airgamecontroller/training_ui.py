@@ -31,6 +31,7 @@ class CaptureDialog(QDialog):
         self.last_capture = -1000
         self.displayed_at = None
         self.snapshot = None
+        self.capture_blocker = "Wait for the camera to start."
 
         self.preview = QLabel("Waiting for camera")
         self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -41,7 +42,6 @@ class CaptureDialog(QDialog):
         self.error = QLabel()
         self.error.setWordWrap(True)
         self.capture = QPushButton("Capture")
-        self.capture.setEnabled(False)
         self.capture.clicked.connect(self.save)
         close = QPushButton("Done")
         close.clicked.connect(self.accept)
@@ -60,10 +60,10 @@ class CaptureDialog(QDialog):
     def refresh(self):
         snapshot, status = self.camera.snapshot()
         self.snapshot = None
-        self.capture.setEnabled(False)
         if not snapshot or now_ms() - snapshot[0] > RESULT_TIMEOUT_MS:
             self.preview.setText("Waiting for camera")
             self.status.setText(status)
+            self.capture_blocker = f"No fresh camera frame. {status}"
             return
         timestamp, rgb, hand = snapshot
         if timestamp != self.displayed_at:
@@ -79,23 +79,28 @@ class CaptureDialog(QDialog):
                               for side, limit in self.targets.items())
         expected = next((side for side, limit in self.targets.items() if self.captured[side] < limit), None)
         if expected is None:
+            self.capture_blocker = "All requested samples are saved. Click Done to close."
             self.status.setText(f"{progress} | Finished")
-        elif hand is None or hand[0] != expected:
-            self.status.setText(f"{progress} | Show only your {expected} hand")
+        elif hand is None:
+            self.capture_blocker = f"Show only your {expected} hand, fully visible inside the frame."
+            self.status.setText(f"{progress} | No usable hand detected")
+        elif hand[0] != expected:
+            self.capture_blocker = f"Detected your {hand[0]} hand. Show your {expected} hand instead."
+            self.status.setText(f"{progress} | Waiting for your {expected} hand")
         elif timestamp - self.last_capture < 650:
+            self.capture_blocker = "Change the angle or distance slightly before the next capture."
             self.status.setText(f"{progress} | Change the angle or distance slightly")
         else:
             self.status.setText(f"{progress} | Ready to capture")
             self.snapshot = snapshot
-            self.capture.setEnabled(True)
 
     def save(self):
+        if self.snapshot is not None and now_ms() - self.snapshot[0] > RESULT_TIMEOUT_MS:
+            self.refresh()
         if self.snapshot is None:
+            self.error.setText(self.capture_blocker)
             return
         timestamp, rgb, (side, points) = self.snapshot
-        if now_ms() - timestamp > RESULT_TIMEOUT_MS:
-            self.refresh()
-            return
         try:
             record_sample(self.folder, self.label, rgb[:, :, ::-1].copy(), points, side, self.policy)
         except (OSError, ValueError, RuntimeError) as error:
