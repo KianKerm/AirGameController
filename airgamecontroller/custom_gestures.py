@@ -128,7 +128,7 @@ def main():
     parser.add_argument("--data-dir", type=Path, default=local_data())
     commands = parser.add_subparsers(dest="command", required=True)
     capture = commands.add_parser("record", help="Record labeled webcam snapshots.")
-    capture.add_argument("label", type=identifier, help="Use 'none' for neutral examples.")
+    capture.add_argument("label", type=identifier, help="Name a custom gesture. 'none' is optional for neutral test examples.")
     capture.add_argument("--count", type=int, default=10, help="Total captures across the selected hands.")
     capture.add_argument("--hand", choices=HAND_POLICIES, default="either")
     training = commands.add_parser("train", help="Fit and save the native CPU classifier.")

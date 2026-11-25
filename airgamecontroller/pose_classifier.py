@@ -60,9 +60,9 @@ class PoseClassifier:
             if policy != "either" and side != policy:
                 raise ValueError(f"{label!r} contains a capture from the wrong hand.")
             groups.setdefault(label, {}).setdefault(side, []).append(hand_features(points))
-        if NEUTRAL not in groups or len(groups) < 2:
-            raise ValueError("Record neutral ('none') and at least one custom gesture.")
-        if policies[NEUTRAL] != "either":
+        if len(groups.keys() - {NEUTRAL}) < 2:
+            raise ValueError("Record at least two different custom gestures before training.")
+        if NEUTRAL in policies and policies[NEUTRAL] != "either":
             raise ValueError("Neutral captures must use the Either hand policy.")
 
         examples = {}
@@ -96,11 +96,12 @@ class PoseClassifier:
             errors = np.sqrt(np.mean((examples - query) ** 2, axis=(-2, -1)))
             closest = np.sort(errors.min(axis=1))[:MIN_SAMPLES]
             distances.append((float(closest.mean()), label))
-        if len(distances) < 2:
+        if not distances:
             return None
         distances.sort()
-        (best, label), (second, _) = distances[:2]
-        if label == NEUTRAL or best > MAX_DISTANCE or second - best < MIN_MARGIN:
+        best, label = distances[0]
+        ambiguous = len(distances) > 1 and distances[1][0] - best < MIN_MARGIN
+        if label == NEUTRAL or best > MAX_DISTANCE or ambiguous:
             return None
         return label
 
@@ -132,7 +133,7 @@ class PoseClassifier:
             mirror_from = model["mirror_from"]
         else:
             raise ValueError("Unsupported classifier format.")
-        if (NEUTRAL not in raw_examples or len(raw_examples) < 2
+        if (len(raw_examples) < 2
                 or policies.keys() != raw_examples.keys()
                 or any(policy not in HAND_POLICIES for policy in policies.values())
                 or mirror_from not in (*SIDES, None)):

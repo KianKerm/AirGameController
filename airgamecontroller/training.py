@@ -42,7 +42,7 @@ def fingerprint(sample):
     return sha256(json.dumps((side, points), separators=(",", ":")).encode()).hexdigest()
 
 
-def train(samples_folder, model_path, mirror_from=None, augmentation="basic"):
+def train(samples_folder, model_path, mirror_from=None, augmentation="basic", *, holdout_folder=None):
     start = perf_counter()
     samples = load_samples(samples_folder)
     read_finished = perf_counter()
@@ -50,6 +50,10 @@ def train(samples_folder, model_path, mirror_from=None, augmentation="basic"):
     trained = perf_counter()
     payload = classifier.to_dict()
     payload["capture_hashes"] = sorted({fingerprint(sample) for sample in samples})
+    evaluation = ""
+    if holdout_folder is not None:
+        evaluation = score(classifier, payload, load_samples(holdout_folder), require_coverage=True)
+    evaluated = perf_counter()
     activate_model(model_path, payload)
     finished = perf_counter()
     groups = [group for sides in classifier.examples.values() for group in sides.values()]
@@ -59,13 +63,18 @@ def train(samples_folder, model_path, mirror_from=None, augmentation="basic"):
         f"Saved {len(groups)} label/hand groups using {originals}/{len(samples)} captures and "
         f"{variants - originals} generated variants ({augmentation}) to {model_path}\n"
         f"CPU timings: read {read_finished - start:.3f}s, fit {trained - read_finished:.3f}s, "
-        f"save {finished - trained:.3f}s, total {finished - start:.3f}s"
+        f"evaluate {evaluated - trained:.3f}s, save {finished - evaluated:.3f}s, "
+        f"total {finished - start:.3f}s"
+        + (f"\n\n{evaluation}" if evaluation else "")
     )
 
 
 def evaluate(model_path, samples_folder):
     classifier, payload = read_model(model_path)
-    samples = load_samples(samples_folder)
+    return score(classifier, payload, load_samples(samples_folder))
+
+
+def score(classifier, payload, samples, *, require_coverage=False):
     known = set(payload.get("capture_hashes", []))
     if not known:
         raise ValueError("Retrain this model to record its capture fingerprints before evaluation.")
@@ -73,9 +82,9 @@ def evaluate(model_path, samples_folder):
         raise ValueError("Evaluation includes training captures. Record a separate session.")
     counts = Counter()
     for label, points, side, _ in samples:
-        if label not in classifier.policies or side not in SIDES:
+        if (label != NEUTRAL and label not in classifier.policies) or side not in SIDES:
             raise ValueError(f"Unexpected evaluation label or hand: {label!r}, {side!r}.")
-        if classifier.policies[label] not in (side, "either"):
+        if classifier.policies.get(label, "either") not in (side, "either"):
             raise ValueError(f"{label!r} uses the {classifier.policies[label]} hand in this model.")
         prediction = classifier.predict(points, side) or NEUTRAL
         counts[label, side, prediction] += 1
@@ -91,7 +100,9 @@ def evaluate(model_path, samples_folder):
     lines.append(f"Correct: {correct}/{len(samples)} | Neutral false triggers: {neutral_report}")
     seen = {(label, side) for label, side, _ in counts}
     missing = [f"{label}/{side}" for label, policy in classifier.policies.items()
-               for side in SIDES if policy in ("either", side) and (label, side) not in seen]
+               for side in SIDES if label != NEUTRAL and policy in ("either", side) and (label, side) not in seen]
+    if require_coverage and missing:
+        raise ValueError(f"Record holdout captures for: {', '.join(missing)}.")
     if missing:
         lines.append(f"Missing test coverage: {', '.join(missing)}")
     return "\n".join(lines)
