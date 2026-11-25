@@ -133,7 +133,7 @@ def main():
     capture.add_argument("--hand", choices=HAND_POLICIES, default="either")
     training = commands.add_parser("train", help="Fit and save the native CPU classifier.")
     training.add_argument("--augmentation", choices=AUGMENTATIONS, default="basic")
-    training.add_argument("--generated", type=int, help="Total generated training examples.")
+    training.add_argument("--generated", type=int, help="Generated training examples per custom gesture.")
     validation = commands.add_parser("evaluate", help="Score a model on a separate capture profile.")
     validation.add_argument("--samples-profile", required=True, type=identifier)
     commands.add_parser("restore", help="Restore the previous validated model checkpoint.")

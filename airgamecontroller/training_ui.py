@@ -216,7 +216,7 @@ class TrainingPage(QWidget):
             ("Training profile", self.profile), ("New model name", self.new_name),
             ("Capture label", self.label), ("Capture hand", self.policy),
             ("Training samples per gesture", self.count), ("Augmentation", self.augmentation),
-            ("Generated training samples (total)", self.generated_count), ("Hand matching", self.mirror),
+            ("Generated training samples per gesture", self.generated_count), ("Hand matching", self.mirror),
         ):
             names.addRow(title, widget)
 

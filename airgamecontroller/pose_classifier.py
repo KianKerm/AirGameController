@@ -80,15 +80,19 @@ class PoseClassifier:
                     raise ValueError(f"{label!r} needs at least {MIN_SAMPLES} {side}-hand captures.")
                 examples[label][side] = poses
 
-        originals = sum(len(poses) for sides in examples.values() for poses in sides.values())
-        if generated_count is None:
-            generated_count = originals * (AUGMENTATIONS[augmentation] - 1)
-        if generated_count < 0 or (augmentation == "none" and generated_count):
+        if generated_count is not None and (
+            generated_count < 0 or (augmentation == "none" and generated_count)
+        ):
             raise ValueError("Choose a nonnegative generated count, or zero with no augmentation.")
-        per_capture, extra = divmod(generated_count, originals)
         generated = {}
         rng = np.random.default_rng(42)
         for label, sides in examples.items():
+            originals = sum(len(poses) for poses in sides.values())
+            if generated_count is None:
+                count_for_label = originals * (AUGMENTATIONS[augmentation] - 1)
+            else:
+                count_for_label = generated_count if label != NEUTRAL else 0
+            per_capture, extra = divmod(count_for_label, originals)
             generated[label] = {}
             for side, poses in sides.items():
                 # Pad uneven groups with their original pose, which adds no new match.
