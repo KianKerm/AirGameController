@@ -1,6 +1,7 @@
 """AirGameController Windows desktop app."""
 
 import argparse
+from pathlib import Path
 import sys
 
 from PySide6.QtCore import Qt, QTimer
@@ -12,15 +13,21 @@ from PySide6.QtWidgets import (
 )
 
 from airgamecontroller.bindings import BindingsPage
-from airgamecontroller.camera import Camera, MODEL_ASSET, RESULT_TIMEOUT_MS, now_ms, smoke_recognition
+from airgamecontroller.camera import Camera, CustomPrediction, MODEL_ASSET, RESULT_TIMEOUT_MS, now_ms, smoke_recognition
 from airgamecontroller.controls import GameControls, HOTKEY_TEXT, StopEventFilter, WindowsInput
+from airgamecontroller.custom_models import local_data, read_model
 
 
 PAGES = ("Play", "Gestures", "Bindings", "Settings")
+CUSTOM_MODEL_NAMES = {
+    "landmark-classifier.json": "",
+    "landmark-classifier-mirror-left.json": " (mirror from left)",
+    "landmark-classifier-mirror-right.json": " (mirror from right)",
+}
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, platform=None, bindings_path=None):
+    def __init__(self, platform=None, bindings_path=None, model_root=None):
         super().__init__()
         self.setWindowTitle("AirGameController")
         self.setWindowIcon(QIcon(str(MODEL_ASSET.parent / "airgamecontroller" / "assets" / "app.ico")))
@@ -29,6 +36,7 @@ class MainWindow(QMainWindow):
         self.platform = WindowsInput() if platform is None else platform
         self.controls = GameControls(self.platform)
         self.camera = None
+        self.model_root = model_root if model_root is not None else local_data() / "models"
         self.displayed_at = None
         self.camera_index = QSpinBox()
         self.camera_index.setRange(0, 15)
@@ -41,7 +49,7 @@ class MainWindow(QMainWindow):
         self.pages = QStackedWidget()
         self.pages.addWidget(self.make_play_page())
 
-        gestures = QLabel("Use the built-in gestures listed on the Bindings page.")
+        gestures = QLabel("Train custom gestures with the capture CLI, then select the model in Play.")
         gestures.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.pages.addWidget(gestures)
         self.pages.addWidget(self.bindings)
@@ -93,6 +101,16 @@ class MainWindow(QMainWindow):
         for widget in (self.camera_button, self.target, refresh, self.arm_button):
             controls.addWidget(widget)
         layout.addLayout(controls)
+        model_row = QHBoxLayout()
+        model_row.addWidget(QLabel("Recognition model"))
+        self.model_picker = QComboBox()
+        self.model_picker.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.model_picker.currentIndexChanged.connect(self.disarm)
+        self.refresh_models_button = QPushButton("Refresh models")
+        self.refresh_models_button.clicked.connect(self.refresh_models)
+        model_row.addWidget(self.model_picker, 1)
+        model_row.addWidget(self.refresh_models_button)
+        layout.addLayout(model_row)
 
         self.preview = QLabel("Camera stopped")
         self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -107,6 +125,7 @@ class MainWindow(QMainWindow):
         for label in (self.gestures, self.key_status, self.camera_status):
             layout.addWidget(label)
         self.refresh_windows()
+        self.refresh_models()
         return page
 
     def refresh_windows(self):
@@ -123,6 +142,19 @@ class MainWindow(QMainWindow):
             self.controls.disarm("Output off: selected program unavailable")
             self.statusBar().showMessage(self.controls.status)
 
+    def refresh_models(self):
+        selected = self.model_picker.currentData()
+        self.model_picker.blockSignals(True)
+        self.model_picker.clear()
+        self.model_picker.addItem("Built-in gestures", None)
+        for path in sorted(self.model_root.glob("*/landmark-classifier*.json")):
+            if path.name in CUSTOM_MODEL_NAMES and path.is_file():
+                label = path.parent.name + CUSTOM_MODEL_NAMES[path.name]
+                self.model_picker.addItem(f"Custom: {label}", str(path))
+        index = self.model_picker.findData(selected)
+        self.model_picker.setCurrentIndex(max(index, 0))
+        self.model_picker.blockSignals(False)
+
     def toggle_camera(self):
         if self.camera and self.camera.thread.is_alive():
             self.disarm()
@@ -130,10 +162,23 @@ class MainWindow(QMainWindow):
             self.camera_button.setEnabled(False)
             self.camera_status.setText("Stopping camera...")
             return
+        self.disarm()
+        selected = self.model_picker.currentData()
+        classifier = None
+        if selected:
+            try:
+                classifier, _ = read_model(Path(selected))
+            except (OSError, ValueError) as error:
+                self.camera = None
+                self.preview.setText("Custom model could not be opened")
+                self.camera_status.setText(str(error))
+                return
         self.displayed_at = None
-        self.camera = Camera(self.camera_index.value())
+        self.camera = Camera(self.camera_index.value(), classifier=classifier)
         self.camera_button.setText("Stop camera")
         self.camera_index.setEnabled(False)
+        self.model_picker.setEnabled(False)
+        self.refresh_models_button.setEnabled(False)
         self.camera.start()
 
     def latest_result(self, timestamp):
@@ -145,6 +190,8 @@ class MainWindow(QMainWindow):
         return None
 
     def toggle_arm(self):
+        if self.model_picker.currentData():
+            return
         if self.controls.target:
             self.disarm()
             return
@@ -170,10 +217,18 @@ class MainWindow(QMainWindow):
         snapshot = self.latest_result(timestamp)
         result = snapshot[2] if snapshot is not None else None
         previous_status = self.controls.status
-        self.controls.tick(result, timestamp)
+        self.controls.tick(None if isinstance(result, CustomPrediction) else result, timestamp)
         if self.controls.status != previous_status or self.controls.target:
             self.statusBar().showMessage(self.controls.status)
         enabled = self.controls.target is not None
+        custom = bool(self.model_picker.currentData())
+        self.arm_button.setEnabled(self.hotkey_ready and not custom)
+        if custom:
+            self.arm_button.setToolTip("Custom models are preview-only during validation.")
+        elif self.hotkey_ready:
+            self.arm_button.setToolTip("")
+        else:
+            self.arm_button.setToolTip(f"{HOTKEY_TEXT} is unavailable. Close any app using it and reopen.")
         self.arm_button.setChecked(enabled)
         self.arm_button.setText("Output on" if enabled else "Output off")
         keys = ", ".join(sorted(self.controls.keys.held)) or "none"
@@ -187,6 +242,8 @@ class MainWindow(QMainWindow):
             self.camera_button.setText("Start camera")
             self.camera_button.setEnabled(True)
             self.camera_index.setEnabled(True)
+            self.model_picker.setEnabled(True)
+            self.refresh_models_button.setEnabled(True)
         if snapshot is None:
             self.preview.setText("Waiting for camera frames" if alive else "Camera stopped")
             self.gestures.setText("No current gesture")
@@ -201,6 +258,11 @@ class MainWindow(QMainWindow):
         self.preview.setPixmap(QPixmap.fromImage(image).scaled(
             self.preview.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation,
         ))
+        if isinstance(result, CustomPrediction):
+            label = result.label or "Neutral / unknown"
+            text = f"{result.side.title()}: {label}" if result.side else "Show one fully visible hand"
+            self.gestures.setText(text)
+            return
         labels = []
         for hand, categories in zip(result.handedness, result.gestures):
             side = hand[0].category_name if hand else "Hand"
