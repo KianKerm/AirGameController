@@ -289,12 +289,26 @@ class MainWindow(QMainWindow):
 def main():
     parser = argparse.ArgumentParser(description="AirGameController Windows desktop app.")
     parser.add_argument("--smoke-test", action="store_true", help="Verify navigation and bundled recognition.")
+    parser.add_argument("--smoke-model", type=Path, help="Also verify a custom model in the local model directory.")
     args = parser.parse_args()
+    if args.smoke_model is not None and not args.smoke_test:
+        parser.error("--smoke-model requires --smoke-test.")
     if args.smoke_test:
         smoke_recognition()
 
     app = QApplication([sys.argv[0]])
     window = MainWindow()
+    if args.smoke_model is not None:
+        model_path = args.smoke_model.resolve()
+        index = window.model_picker.findData(str(model_path))
+        if index < 1:
+            parser.exit(1, f"Custom smoke model was not discovered: {model_path}\n")
+        classifier, _ = read_model(model_path)
+        label, sides = next((label, sides) for label, sides in classifier.examples.items() if label != "none")
+        side, poses = next(iter(sides.items()))
+        if side in ("left", "right") and classifier.predict(poses[0, 0], side) != label:
+            parser.exit(1, "Custom smoke model did not recognize its known pose.\n")
+        window.model_picker.setCurrentIndex(index)
     window.show()
 
     if args.smoke_test:
