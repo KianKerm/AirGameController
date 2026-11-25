@@ -26,28 +26,30 @@ def hand_features(points):
     return centered / scale
 
 
-def pose_variants(pose, augmentation):
+def pose_variants(pose, augmentation, count, rng):
     yield pose
-    planes = {"none": (), "basic": ((0, 1),), "viewpoint": ((0, 1), (1, 2), (0, 2))}
-    for first, second in planes[augmentation]:
-        for degrees in (-8, 8):
-            angle = np.deg2rad(degrees)
-            cos, sin = np.cos(angle), np.sin(angle)
-            variant = pose.copy()
-            variant[:, first] = cos * pose[:, first] - sin * pose[:, second]
-            variant[:, second] = sin * pose[:, first] + cos * pose[:, second]
-            yield variant
+    planes = ((0, 1),) if augmentation == "basic" else ((0, 1), (1, 2), (0, 2))
+    for _ in range(count):
+        variant = pose.copy()
+        for first, second in planes:
+            angle = np.deg2rad(rng.uniform(-8, 8))
+            cosine, sine = np.cos(angle), np.sin(angle)
+            x, y = variant[:, first].copy(), variant[:, second].copy()
+            variant[:, first] = cosine * x - sine * y
+            variant[:, second] = sine * x + cosine * y
+        yield variant
 
 
 @dataclass
 class PoseClassifier:
     examples: dict
     policies: dict
-    mirror_from: str | None = None
-    augmentation: str = "basic"
+    mirror_from: str | None
+    augmentation: str
+    generated: dict
 
     @classmethod
-    def fit(cls, samples, mirror_from=None, augmentation="basic"):
+    def fit(cls, samples, mirror_from=None, augmentation="basic", generated_count=None):
         if augmentation not in AUGMENTATIONS:
             raise ValueError("Unknown landmark augmentation.")
         groups = {}
@@ -76,8 +78,32 @@ class PoseClassifier:
                 poses = by_side.get(side, [])
                 if len(poses) < MIN_SAMPLES:
                     raise ValueError(f"{label!r} needs at least {MIN_SAMPLES} {side}-hand captures.")
-                examples[label][side] = np.array([list(pose_variants(pose, augmentation)) for pose in poses])
-        return cls(examples, policies, mirror_from, augmentation)
+                examples[label][side] = poses
+
+        originals = sum(len(poses) for sides in examples.values() for poses in sides.values())
+        if generated_count is None:
+            generated_count = originals * (AUGMENTATIONS[augmentation] - 1)
+        if generated_count < 0 or (augmentation == "none" and generated_count):
+            raise ValueError("Choose a nonnegative generated count, or zero with no augmentation.")
+        per_capture, extra = divmod(generated_count, originals)
+        generated = {}
+        rng = np.random.default_rng(42)
+        for label, sides in examples.items():
+            generated[label] = {}
+            for side, poses in sides.items():
+                # Pad uneven groups with their original pose, which adds no new match.
+                additional = min(extra, len(poses))
+                rows = []
+                for index, pose in enumerate(poses):
+                    count = per_capture + (index < additional)
+                    variants = list(pose_variants(pose, augmentation, count, rng))
+                    if additional and index >= additional:
+                        variants.append(pose)
+                    rows.append(variants)
+                sides[side] = np.asarray(rows)
+                generated[label][side] = per_capture * len(poses) + additional
+                extra -= additional
+        return cls(examples, policies, mirror_from, augmentation, generated)
 
     def predict(self, points, side):
         return self.predict_match(points, side)[0]
@@ -110,7 +136,8 @@ class PoseClassifier:
 
     def to_dict(self):
         return {
-            "version": 3,
+            "version": 4,
+            "generated": self.generated,
             "augmentation": self.augmentation,
             "policies": self.policies,
             "mirror_from": self.mirror_from,
@@ -124,14 +151,14 @@ class PoseClassifier:
     def from_dict(cls, model):
         version = model.get("version")
         raw_examples = model["examples"]
-        augmentation = model.get("augmentation") if version == 3 else "basic"
+        augmentation = model.get("augmentation") if version in (3, 4) else "basic"
         if augmentation not in AUGMENTATIONS:
             raise ValueError("Unsupported landmark augmentation.")
         if version == 1:
             raw_examples = {label: {"legacy": poses} for label, poses in raw_examples.items()}
             policies = dict.fromkeys(raw_examples, "either")
             mirror_from = None
-        elif version in (2, 3):
+        elif version in (2, 3, 4):
             policies = model["policies"]
             mirror_from = model["mirror_from"]
         else:
@@ -142,6 +169,10 @@ class PoseClassifier:
                 or mirror_from not in (*SIDES, None)):
             raise ValueError("Classifier contains invalid hand policies.")
         examples = {}
+        generated = {}
+        raw_generated = model["generated"] if version == 4 else None
+        if raw_generated is not None and raw_generated.keys() != raw_examples.keys():
+            raise ValueError("Classifier has inconsistent generated counts.")
         for label, by_side in raw_examples.items():
             policy = policies[label]
             if policy == "either":
@@ -153,11 +184,20 @@ class PoseClassifier:
             ):
                 raise ValueError("Classifier contains inconsistent hand data.")
             examples[label] = {}
+            generated[label] = {}
+            if raw_generated is not None and raw_generated[label].keys() != by_side.keys():
+                raise ValueError("Classifier has inconsistent generated hand counts.")
             for side, values in by_side.items():
                 poses = np.asarray(values, dtype=float)
-                if poses.ndim != 4 or poses.shape[1:] != (AUGMENTATIONS[augmentation], 21, 3):
+                if (poses.ndim != 4 or poses.shape[1] < 1 or poses.shape[2:] != (21, 3)
+                        or (version < 4 and poses.shape[1] != AUGMENTATIONS[augmentation])):
+                    raise ValueError("Classifier contains malformed landmarks.")
+                maximum = len(poses) * (poses.shape[1] - 1)
+                count = raw_generated[label][side] if raw_generated is not None else maximum
+                if type(count) is not int or not 0 <= count <= maximum or (augmentation == "none" and count):
                     raise ValueError("Classifier contains malformed landmarks.")
                 if len(poses) < MIN_SAMPLES or not np.isfinite(poses).all():
                     raise ValueError("Classifier contains invalid examples.")
                 examples[label][side] = poses
-        return cls(examples, policies, mirror_from, augmentation)
+                generated[label][side] = count
+        return cls(examples, policies, mirror_from, augmentation, generated)

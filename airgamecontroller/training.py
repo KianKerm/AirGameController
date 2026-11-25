@@ -59,11 +59,11 @@ def fingerprint(sample):
     return sha256(json.dumps((side, points), separators=(",", ":")).encode()).hexdigest()
 
 
-def train(samples_folder, model_path, mirror_from=None, augmentation="basic", *, holdout_folder=None):
+def train(samples_folder, model_path, mirror_from=None, augmentation="basic", *, holdout_folder=None, generated_count=None):
     start = perf_counter()
     samples = load_samples(samples_folder)
     read_finished = perf_counter()
-    classifier = PoseClassifier.fit(samples, mirror_from, augmentation)
+    classifier = PoseClassifier.fit(samples, mirror_from, augmentation, generated_count)
     trained = perf_counter()
     payload = classifier.to_dict()
     payload["capture_hashes"] = sorted({fingerprint(sample) for sample in samples})
@@ -75,10 +75,10 @@ def train(samples_folder, model_path, mirror_from=None, augmentation="basic", *,
     finished = perf_counter()
     groups = [group for sides in classifier.examples.values() for group in sides.values()]
     originals = sum(group.shape[0] for group in groups)
-    variants = sum(group.shape[0] * group.shape[1] for group in groups)
+    variants = sum(sum(by_side.values()) for by_side in classifier.generated.values())
     return (
         f"Saved {len(groups)} label/hand groups using {originals}/{len(samples)} captures and "
-        f"{variants - originals} generated variants ({augmentation}) to {model_path}\n"
+        f"{variants} generated variants ({augmentation}) to {model_path}\n"
         f"CPU timings: read {read_finished - start:.3f}s, fit {trained - read_finished:.3f}s, "
         f"evaluate {evaluated - trained:.3f}s, save {finished - evaluated:.3f}s, "
         f"total {finished - start:.3f}s"

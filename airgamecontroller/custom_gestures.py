@@ -133,6 +133,7 @@ def main():
     capture.add_argument("--hand", choices=HAND_POLICIES, default="either")
     training = commands.add_parser("train", help="Fit and save the native CPU classifier.")
     training.add_argument("--augmentation", choices=AUGMENTATIONS, default="basic")
+    training.add_argument("--generated", type=int, help="Total generated training examples.")
     validation = commands.add_parser("evaluate", help="Score a model on a separate capture profile.")
     validation.add_argument("--samples-profile", required=True, type=identifier)
     commands.add_parser("restore", help="Restore the previous validated model checkpoint.")
@@ -150,7 +151,7 @@ def main():
                 parser.error(f"--count must be at least {minimum} for --hand {args.hand}.")
             record(args.camera, samples, args.label, args.count, args.hand)
         elif args.command == "train":
-            print(train(samples, model, args.mirror_from, args.augmentation))
+            print(train(samples, model, args.mirror_from, args.augmentation, generated_count=args.generated))
         elif args.command == "evaluate":
             if args.samples_profile == args.profile:
                 parser.error("Use a separately recorded profile for evaluation.")
