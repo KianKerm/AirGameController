@@ -11,6 +11,7 @@ HAND_POLICIES = (*SIDES, "either")
 MIN_SAMPLES = 3
 MAX_DISTANCE = 0.22
 MIN_MARGIN = 0.035
+AUGMENTATIONS = {"none": 1, "basic": 3, "viewpoint": 7}
 
 
 def hand_features(points):
@@ -25,13 +26,17 @@ def hand_features(points):
     return centered / scale
 
 
-def pose_variants(pose):
+def pose_variants(pose, augmentation):
     yield pose
-    for degrees in (-8, 8):
-        angle = np.deg2rad(degrees)
-        cos, sin = np.cos(angle), np.sin(angle)
-        rotation = np.array([[cos, -sin, 0], [sin, cos, 0], [0, 0, 1]])
-        yield pose @ rotation.T
+    planes = {"none": (), "basic": ((0, 1),), "viewpoint": ((0, 1), (1, 2), (0, 2))}
+    for first, second in planes[augmentation]:
+        for degrees in (-8, 8):
+            angle = np.deg2rad(degrees)
+            cos, sin = np.cos(angle), np.sin(angle)
+            variant = pose.copy()
+            variant[:, first] = cos * pose[:, first] - sin * pose[:, second]
+            variant[:, second] = sin * pose[:, first] + cos * pose[:, second]
+            yield variant
 
 
 @dataclass
@@ -39,9 +44,12 @@ class PoseClassifier:
     examples: dict
     policies: dict
     mirror_from: str | None = None
+    augmentation: str = "basic"
 
     @classmethod
-    def fit(cls, samples, mirror_from=None):
+    def fit(cls, samples, mirror_from=None, augmentation="basic"):
+        if augmentation not in AUGMENTATIONS:
+            raise ValueError("Unknown landmark augmentation.")
         groups = {}
         policies = {}
         for label, points, side, policy in samples:
@@ -68,8 +76,8 @@ class PoseClassifier:
                 poses = by_side.get(side, [])
                 if len(poses) < MIN_SAMPLES:
                     raise ValueError(f"{label!r} needs at least {MIN_SAMPLES} {side}-hand captures.")
-                examples[label][side] = np.array([list(pose_variants(pose)) for pose in poses])
-        return cls(examples, policies, mirror_from)
+                examples[label][side] = np.array([list(pose_variants(pose, augmentation)) for pose in poses])
+        return cls(examples, policies, mirror_from, augmentation)
 
     def predict(self, points, side):
         if side not in SIDES:
@@ -98,7 +106,8 @@ class PoseClassifier:
 
     def to_dict(self):
         return {
-            "version": 2,
+            "version": 3,
+            "augmentation": self.augmentation,
             "policies": self.policies,
             "mirror_from": self.mirror_from,
             "examples": {
@@ -111,11 +120,14 @@ class PoseClassifier:
     def from_dict(cls, model):
         version = model.get("version")
         raw_examples = model["examples"]
+        augmentation = model.get("augmentation") if version == 3 else "basic"
+        if augmentation not in AUGMENTATIONS:
+            raise ValueError("Unsupported landmark augmentation.")
         if version == 1:
             raw_examples = {label: {"legacy": poses} for label, poses in raw_examples.items()}
             policies = dict.fromkeys(raw_examples, "either")
             mirror_from = None
-        elif version == 2:
+        elif version in (2, 3):
             policies = model["policies"]
             mirror_from = model["mirror_from"]
         else:
@@ -139,9 +151,9 @@ class PoseClassifier:
             examples[label] = {}
             for side, values in by_side.items():
                 poses = np.asarray(values, dtype=float)
-                if poses.ndim != 4 or poses.shape[1:] != (3, 21, 3):
+                if poses.ndim != 4 or poses.shape[1:] != (AUGMENTATIONS[augmentation], 21, 3):
                     raise ValueError("Classifier contains malformed landmarks.")
                 if len(poses) < MIN_SAMPLES or not np.isfinite(poses).all():
                     raise ValueError("Classifier contains invalid examples.")
                 examples[label][side] = poses
-        return cls(examples, policies, mirror_from)
+        return cls(examples, policies, mirror_from, augmentation)
