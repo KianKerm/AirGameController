@@ -10,7 +10,7 @@ import mediapipe as mp
 import numpy as np
 
 from airgamecontroller.hand_landmarks import create_landmarker, usable_hand, usable_hands
-from gesture_keys import strongest_scores
+from airgamecontroller.gesture_keys import strongest_scores
 
 
 MODEL_ASSET = Path(__file__).resolve().parents[1] / "gesture_recognizer.task"

@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 
 from airgamecontroller.custom_models import available_models, read_model
 from airgamecontroller.pose_classifier import NEUTRAL
-from gesture_keys import GESTURES, KEY_CODES, MOUSE_BUTTONS, Binding, GestureKeys, parse_binding
+from airgamecontroller.gesture_keys import GESTURES, KEY_CODES, MOUSE_BUTTONS, Binding, GestureKeys, parse_binding
 
 
 MOUSE_LABELS = dict(zip(MOUSE_BUTTONS, ("Mouse left", "Mouse right", "Mouse middle", "Mouse X1", "Mouse X2")))
