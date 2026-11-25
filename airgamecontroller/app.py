@@ -4,15 +4,15 @@ import argparse
 import sys
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtGui import QIcon, QImage, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFormLayout, QHBoxLayout, QLabel, QListWidget,
-    QMainWindow, QPushButton, QSizePolicy, QSpinBox, QStackedWidget, QStyle,
+    QMainWindow, QPushButton, QSizePolicy, QSpinBox, QStackedWidget,
     QVBoxLayout, QWidget,
 )
 
 from airgamecontroller.bindings import BindingsPage
-from airgamecontroller.camera import Camera, RESULT_TIMEOUT_MS, now_ms, smoke_recognition
+from airgamecontroller.camera import Camera, MODEL_ASSET, RESULT_TIMEOUT_MS, now_ms, smoke_recognition
 from airgamecontroller.controls import GameControls, HOTKEY_TEXT, StopEventFilter, WindowsInput
 
 
@@ -23,7 +23,7 @@ class MainWindow(QMainWindow):
     def __init__(self, platform=None, bindings_path=None):
         super().__init__()
         self.setWindowTitle("AirGameController")
-        self.setWindowIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay))
+        self.setWindowIcon(QIcon(str(MODEL_ASSET.parent / "airgamecontroller" / "assets" / "app.ico")))
         self.resize(960, 620)
 
         self.platform = WindowsInput() if platform is None else platform
@@ -120,6 +120,7 @@ class MainWindow(QMainWindow):
         self.target.blockSignals(False)
         if preferred is not None and index < 0:
             self.controls.disarm("Disarmed: game window unavailable")
+            self.statusBar().showMessage(self.controls.status)
 
     def toggle_camera(self):
         if self.camera and self.camera.thread.is_alive():
@@ -233,6 +234,9 @@ def main():
 
     if args.smoke_test:
         def check_shell():
+            if window.windowIcon().pixmap(32, 32).isNull():
+                app.exit(1)
+                return
             for row in range(len(PAGES)):
                 window.navigation.setCurrentRow(row)
                 if window.pages.currentIndex() != row:
