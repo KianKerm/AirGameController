@@ -11,11 +11,11 @@ import cv2
 import mediapipe as mp
 
 from airgamecontroller.custom_models import local_data, read_model, restore_model, write_json
-from airgamecontroller.pose_classifier import AUGMENTATIONS, HAND_POLICIES, MIN_SAMPLES, NEUTRAL, SIDES, hand_features
+from airgamecontroller.hand_landmarks import create_landmarker, usable_hand
+from airgamecontroller.pose_classifier import AUGMENTATIONS, HAND_POLICIES, MIN_SAMPLES, NEUTRAL, SIDES
 from airgamecontroller.training import evaluate, train
 
 
-MODEL_ASSET = Path(__file__).resolve().parents[1] / "models" / "hand_landmarker.task"
 WINDOW = "AirGameController - Custom gestures"
 
 
@@ -41,26 +41,7 @@ def record_sample(folder, label, frame, points, side, policy):
         raise
 
 
-def usable_hand(result):
-    if len(result.hand_landmarks) != 1 or len(result.hand_world_landmarks) != 1:
-        return None
-    if any(not (0.01 <= point.x <= 0.99 and 0.01 <= point.y <= 0.99)
-           for point in result.hand_landmarks[0]):
-        return None
-    points = [(point.x, point.y, point.z) for point in result.hand_world_landmarks[0]]
-    try:
-        hand_features(points)
-    except ValueError:
-        return None
-    if len(result.handedness) != 1 or not result.handedness[0]:
-        return None
-    side = result.handedness[0][0].category_name.lower()
-    return (side, points) if side in SIDES else None
-
-
 def run_camera(index, on_frame, capture=False):
-    if not MODEL_ASSET.is_file():
-        raise RuntimeError(f"Missing Google Hand Landmarker model at {MODEL_ASSET}")
     latest = None
     lock = Lock()
 
@@ -71,18 +52,12 @@ def run_camera(index, on_frame, capture=False):
         with lock:
             latest = timestamp, analyzed, points
 
-    options = mp.tasks.vision.HandLandmarkerOptions(
-        base_options=mp.tasks.BaseOptions(model_asset_path=str(MODEL_ASSET)),
-        running_mode=mp.tasks.vision.RunningMode.LIVE_STREAM,
-        num_hands=2,
-        result_callback=on_result,
-    )
     camera = cv2.VideoCapture(index)
     window_open = False
     try:
         if not camera.isOpened():
             raise RuntimeError(f"Could not open camera {index}.")
-        with mp.tasks.vision.HandLandmarker.create_from_options(options) as landmarker:
+        with create_landmarker(on_result) as landmarker:
             cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
             window_open = True
             timestamp = -1

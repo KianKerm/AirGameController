@@ -1,5 +1,6 @@
 """OpenCV capture and MediaPipe inference, independent of the Qt event loop."""
 
+from dataclasses import dataclass
 from pathlib import Path
 from threading import Event, Lock, Thread
 from time import monotonic_ns
@@ -7,6 +8,8 @@ from time import monotonic_ns
 import cv2
 import mediapipe as mp
 import numpy as np
+
+from airgamecontroller.hand_landmarks import create_landmarker, usable_hand
 
 
 MODEL_ASSET = Path(__file__).resolve().parents[1] / "gesture_recognizer.task"
@@ -29,19 +32,35 @@ def create_recognizer(callback):
     )
 
 
+@dataclass(frozen=True)
+class CustomPrediction:
+    side: str | None = None
+    label: str | None = None
+
+
+def custom_prediction(result, classifier):
+    hand = usable_hand(result)
+    if hand is None:
+        return CustomPrediction()
+    side, points = hand
+    return CustomPrediction(side, classifier.predict(points, side))
+
+
 def smoke_recognition():
-    received = Event()
-    with create_recognizer(lambda *_: received.set()) as recognizer:
-        image = mp.Image(image_format=mp.ImageFormat.SRGB,
-                         data=np.zeros((240, 320, 3), dtype=np.uint8))
-        recognizer.recognize_async(image, 1)
-        if not received.wait(8):
-            raise RuntimeError("MediaPipe live-stream callback timed out.")
+    image = mp.Image(image_format=mp.ImageFormat.SRGB,
+                     data=np.zeros((240, 320, 3), dtype=np.uint8))
+    for factory, submit in ((create_recognizer, "recognize_async"), (create_landmarker, "detect_async")):
+        received = Event()
+        with factory(lambda *_: received.set()) as task:
+            getattr(task, submit)(image, 1)
+            if not received.wait(8):
+                raise RuntimeError(f"MediaPipe {submit} live-stream callback timed out.")
 
 
 class Camera:
-    def __init__(self, index, capture_factory=cv2.VideoCapture):
+    def __init__(self, index, capture_factory=cv2.VideoCapture, classifier=None):
         self.index = index
+        self.classifier = classifier
         self.capture_factory = capture_factory
         self.stop_requested = Event()
         self.lock = Lock()
@@ -62,6 +81,8 @@ class Camera:
     def on_result(self, result, image, timestamp):
         if self.stop_requested.is_set():
             return
+        if self.classifier is not None:
+            result = custom_prediction(result, self.classifier)
         with self.lock:
             self.latest = timestamp, image.numpy_view().copy(), result
             self.status = "Camera active"
@@ -73,7 +94,9 @@ class Camera:
             camera = self.capture_factory(self.index)
             if not camera.isOpened():
                 raise RuntimeError(f"Could not open camera {self.index}. Check its connection and permissions.")
-            with create_recognizer(self.on_result) as recognizer:
+            factory = create_recognizer if self.classifier is None else create_landmarker
+            with factory(self.on_result) as task:
+                submit = task.recognize_async if self.classifier is None else task.detect_async
                 timestamp = -1
                 while not self.stop_requested.is_set():
                     ok, frame = camera.read()
@@ -82,7 +105,7 @@ class Camera:
                     timestamp = max(timestamp + 1, now_ms())
                     rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
                     image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
-                    recognizer.recognize_async(image, timestamp)
+                    submit(image, timestamp)
         except (RuntimeError, OSError, ValueError, cv2.error) as error:
             status = str(error)
         finally:
