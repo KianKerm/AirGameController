@@ -1,18 +1,18 @@
 """Capture and preview custom gestures without emitting keyboard input."""
 
 import argparse
-import json
-import os
 from pathlib import Path
 import re
 from threading import Lock
-from time import monotonic_ns, perf_counter
+from time import monotonic_ns
 from uuid import uuid4
 
 import cv2
 import mediapipe as mp
 
-from airgamecontroller.pose_classifier import HAND_POLICIES, MIN_SAMPLES, NEUTRAL, SIDES, PoseClassifier, hand_features
+from airgamecontroller.custom_models import local_data, read_model, restore_model, write_json
+from airgamecontroller.pose_classifier import AUGMENTATIONS, HAND_POLICIES, MIN_SAMPLES, NEUTRAL, SIDES, hand_features
+from airgamecontroller.training import evaluate, train
 
 
 MODEL_ASSET = Path(__file__).resolve().parents[1] / "models" / "hand_landmarker.task"
@@ -24,16 +24,6 @@ def identifier(value):
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,39}", value):
         raise argparse.ArgumentTypeError("Use 1-40 letters, digits, hyphens, or underscores.")
     return value
-
-
-def write_json(path, payload):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f"{path.name}.{uuid4().hex}.tmp")
-    try:
-        temporary.write_text(json.dumps(payload, allow_nan=False), encoding="utf-8")
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
 
 
 def record_sample(folder, label, frame, points, side, policy):
@@ -49,19 +39,6 @@ def record_sample(folder, label, frame, points, side, policy):
     except (OSError, ValueError):
         image.unlink(missing_ok=True)
         raise
-
-
-def train(samples_folder, model_path, mirror_from=None):
-    start = perf_counter()
-    paths = sorted(samples_folder.glob("*.json"))
-    samples = []
-    for path in paths:
-        sample = json.loads(path.read_text(encoding="utf-8"))
-        samples.append((sample["label"], sample["points"], sample.get("side"), sample.get("policy")))
-    classifier = PoseClassifier.fit(samples, mirror_from)
-    write_json(model_path, classifier.to_dict())
-    print(f"Saved {len(classifier.examples)} classes from {len(samples)} captures "
-          f"in {perf_counter() - start:.2f} seconds to {model_path}")
 
 
 def usable_hand(result):
@@ -172,7 +149,7 @@ def record(index, folder, label, count, policy):
 
 
 def preview(index, model_path):
-    classifier = PoseClassifier.from_dict(json.loads(model_path.read_text(encoding="utf-8")))
+    classifier, _ = read_model(model_path)
 
     def caption(_frame, hand, _timestamp):
         if hand is None:
@@ -190,14 +167,17 @@ def main():
     parser.add_argument("--camera", type=int, default=0)
     parser.add_argument("--mirror-from", choices=SIDES,
                         help="Train or preview a separate single-source-hand mirror experiment.")
-    default_data = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
-    parser.add_argument("--data-dir", type=Path, default=default_data / "AirGameController")
+    parser.add_argument("--data-dir", type=Path, default=local_data())
     commands = parser.add_subparsers(dest="command", required=True)
     capture = commands.add_parser("record", help="Record labeled webcam snapshots.")
     capture.add_argument("label", type=identifier, help="Use 'none' for neutral examples.")
     capture.add_argument("--count", type=int, default=10, help="Total captures across the selected hands.")
     capture.add_argument("--hand", choices=HAND_POLICIES, default="either")
-    commands.add_parser("train", help="Fit and save the native CPU classifier.")
+    training = commands.add_parser("train", help="Fit and save the native CPU classifier.")
+    training.add_argument("--augmentation", choices=AUGMENTATIONS, default="basic")
+    validation = commands.add_parser("evaluate", help="Score a model on a separate capture profile.")
+    validation.add_argument("--samples-profile", required=True, type=identifier)
+    commands.add_parser("restore", help="Restore the previous validated model checkpoint.")
     commands.add_parser("preview", help="Show custom predictions from the webcam.")
     args = parser.parse_args()
     samples = args.data_dir / "samples" / args.profile
@@ -213,10 +193,17 @@ def main():
                 parser.error(f"--count must be at least {minimum} for --hand {args.hand}.")
             record(args.camera, samples, args.label, args.count, args.hand)
         elif args.command == "train":
-            train(samples, model, args.mirror_from)
+            train(samples, model, args.mirror_from, args.augmentation)
+        elif args.command == "evaluate":
+            if args.samples_profile == args.profile:
+                parser.error("Use a separately recorded profile for evaluation.")
+            evaluate(model, args.data_dir / "samples" / args.samples_profile)
+        elif args.command == "restore":
+            restore_model(model)
+            print(f"Restored previous checkpoint to {model}")
         else:
             preview(args.camera, model)
-    except (OSError, ValueError, KeyError, RuntimeError, cv2.error) as error:
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, cv2.error) as error:
         parser.exit(1, f"{error}\n")
     except KeyboardInterrupt:
         pass
