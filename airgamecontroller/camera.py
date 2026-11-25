@@ -10,6 +10,7 @@ import mediapipe as mp
 import numpy as np
 
 from airgamecontroller.hand_landmarks import create_landmarker, usable_hand, usable_hands
+from gesture_keys import strongest_scores
 
 
 MODEL_ASSET = Path(__file__).resolve().parents[1] / "gesture_recognizer.task"
@@ -43,8 +44,8 @@ class HandMatch:
 class CustomPrediction:
     hands: tuple[HandMatch, ...]
 
-    def labels(self):
-        return {hand.label for hand in self.hands if hand.label is not None}
+    def scores(self):
+        return strongest_scores((hand.label, hand.confidence) for hand in self.hands)
 
 
 def custom_prediction(result, classifier):

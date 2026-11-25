@@ -19,7 +19,7 @@ from airgamecontroller.custom_models import available_models, local_data, read_m
 from airgamecontroller.profiles_ui import ModelsPage, confirm_deletion
 from airgamecontroller.training_ui import TrainingPage
 from airgamecontroller.user_data import delete_all_data
-from gesture_keys import gesture_labels
+from gesture_keys import gesture_scores
 
 
 PAGES = ("Play", "Models/Profiles", "Gestures", "Bindings", "Settings")
@@ -263,8 +263,8 @@ class MainWindow(QMainWindow):
         snapshot = self.latest_result(timestamp)
         result = snapshot[2] if snapshot is not None else None
         previous_status = self.controls.status
-        labels = result.labels() if isinstance(result, CustomPrediction) else gesture_labels(result)
-        self.controls.tick(labels if result is not None else None, timestamp)
+        scores = result.scores() if isinstance(result, CustomPrediction) else gesture_scores(result)
+        self.controls.tick(scores if result is not None else None, timestamp)
         if self.controls.status != previous_status or self.controls.target:
             self.statusBar().showMessage(self.controls.status)
         enabled = self.controls.target is not None

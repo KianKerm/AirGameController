@@ -6,13 +6,13 @@ from pathlib import Path
 
 from PySide6.QtCore import QIODevice, QSaveFile, Signal
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QHBoxLayout, QLabel, QMessageBox, QPushButton,
+    QAbstractItemView, QCheckBox, QComboBox, QHBoxLayout, QLabel, QMessageBox, QPushButton, QSpinBox,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from airgamecontroller.custom_models import available_models, read_model
 from airgamecontroller.pose_classifier import NEUTRAL
-from gesture_keys import GESTURES, KEY_CODES, MOUSE_BUTTONS, GestureKeys, parse_binding
+from gesture_keys import GESTURES, KEY_CODES, MOUSE_BUTTONS, Binding, GestureKeys, parse_binding
 
 
 MOUSE_LABELS = dict(zip(MOUSE_BUTTONS, ("Mouse left", "Mouse right", "Mouse middle", "Mouse X1", "Mouse X2")))
@@ -47,8 +47,8 @@ class BindingsPage(QWidget):
         self.gestures = gestures
         self.message = QLabel()
         self.message.setWordWrap(True)
-        self.table = QTableWidget(0, 3)
-        self.table.setHorizontalHeaderLabels(["Gesture", "Input", "Action"])
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels(["Gesture", "Input", "Action", "Minimum confidence"])
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.horizontalHeader().setStretchLastSection(True)
@@ -68,11 +68,28 @@ class BindingsPage(QWidget):
         remove = QPushButton("Remove selected")
         remove.clicked.connect(self.remove_selected)
 
+        self.minimum_enabled = QCheckBox("Minimum confidence")
+        self.minimum = QSpinBox()
+        self.minimum.setRange(0, 100)
+        self.minimum.setValue(60)
+        self.minimum.setSuffix("%")
+        self.minimum.setEnabled(False)
+        self.minimum_enabled.toggled.connect(self.minimum.setEnabled)
+        self.minimum_enabled.setToolTip("Require this score in Play before sending the bound input.")
+        apply = QPushButton("Apply to selected binding")
+        apply.clicked.connect(self.apply_confidence)
+        self.table.itemSelectionChanged.connect(self.load_selected_confidence)
+        confidence = QHBoxLayout()
+        for widget in (self.minimum_enabled, self.minimum, apply):
+            confidence.addWidget(widget)
+        confidence.addStretch(1)
+
         form = QHBoxLayout()
         for widget in (self.gesture, self.key, self.mode, add):
             form.addWidget(widget)
         layout = QVBoxLayout(self)
         layout.addLayout(form)
+        layout.addLayout(confidence)
         layout.addWidget(self.table)
         layout.addWidget(remove)
         layout.addWidget(self.message)
@@ -90,16 +107,22 @@ class BindingsPage(QWidget):
     def refresh(self):
         self.table.setRowCount(len(self.bindings))
         names = {name.lower(): name.replace("_", " ") for name in self.gestures}
-        for row, (gesture, key, mode) in enumerate(self.bindings):
-            for column, value in enumerate((names[gesture], MOUSE_LABELS.get(key, key), mode.title())):
+        for row, (gesture, key, mode, confidence) in enumerate(self.bindings):
+            minimum = "Automatic" if confidence is None else f"{confidence}%"
+            values = (names[gesture], MOUSE_LABELS.get(key, key), mode.title(), minimum)
+            for column, value in enumerate(values):
                 self.table.setItem(row, column, QTableWidgetItem(value))
         self.table.resizeColumnsToContents()
 
     def save(self, bindings):
         try:
-            GestureKeys(bindings)
+            bindings = GestureKeys(bindings).bindings
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            data = {"version": 1, "bindings": [f"{g}={k}:{m}" for g, k, m in bindings]}
+            entries = []
+            for gesture, key, mode, confidence in bindings:
+                suffix = "" if confidence is None else f"@{confidence}"
+                entries.append(f"{gesture}={key}:{mode}{suffix}")
+            data = {"version": 1, "bindings": entries}
             payload = json.dumps(data, indent=2).encode("utf-8")
             output = QSaveFile(str(self.path))
             if not output.open(QIODevice.OpenModeFlag.WriteOnly):
@@ -120,13 +143,13 @@ class BindingsPage(QWidget):
     def add_binding(self):
         if not self.gestures:
             return
-        binding = (self.gesture.currentData(), self.key.currentData(), self.mode.currentText().lower())
-        if binding in self.bindings:
-            self.message.setText("That binding already exists.")
+        binding = Binding(self.gesture.currentData(), self.key.currentData(),
+                          self.mode.currentText().lower(), self.selected_confidence())
+        if any(existing[:3] == binding[:3] for existing in self.bindings):
+            self.message.setText("That binding already exists. Select it to change its minimum confidence.")
             return
-        gesture, new_input, _ = binding
-        if any(existing == gesture and bound_input != new_input
-               for existing, bound_input, _ in self.bindings):
+        if any(existing.gesture == binding.gesture and existing.key != binding.key
+               for existing in self.bindings):
             answer = QMessageBox.question(
                 self, "Multiple inputs for one gesture",
                 "This gesture already has an input. It will trigger multiple inputs together. Add this binding?",
@@ -136,6 +159,27 @@ class BindingsPage(QWidget):
             if answer != QMessageBox.StandardButton.Yes:
                 return
         self.save([*self.bindings, binding])
+
+    def selected_confidence(self):
+        return self.minimum.value() if self.minimum_enabled.isChecked() else None
+
+    def load_selected_confidence(self):
+        rows = self.table.selectionModel().selectedRows()
+        if len(rows) != 1 or rows[0].row() >= len(self.bindings):
+            return
+        confidence = self.bindings[rows[0].row()].confidence
+        self.minimum_enabled.setChecked(confidence is not None)
+        self.minimum.setValue(60 if confidence is None else confidence)
+
+    def apply_confidence(self):
+        rows = self.table.selectionModel().selectedRows()
+        if len(rows) != 1:
+            self.message.setText("Select one binding to update its minimum confidence.")
+            return
+        row = rows[0].row()
+        bindings = list(self.bindings)
+        bindings[row] = bindings[row]._replace(confidence=self.selected_confidence())
+        self.save(bindings)
 
     def remove_selected(self):
         rows = {index.row() for index in self.table.selectedIndexes()}

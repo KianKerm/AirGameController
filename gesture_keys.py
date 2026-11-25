@@ -1,5 +1,6 @@
 import ctypes
 from ctypes import wintypes
+from typing import NamedTuple
 
 
 GESTURES = (
@@ -78,9 +79,23 @@ def keyboard_event(user32, key, pressed):
     return Input(1, InputData(ki=KeyboardInput(0, scan_code & 0xFF, flags, 0, 0)))
 
 
+class Binding(NamedTuple):
+    gesture: str
+    key: str
+    mode: str
+    confidence: int | None = None
+
+
 def parse_binding(value, gestures=GESTURES):
     if not isinstance(value, str):
         raise ValueError("Invalid binding entry.")
+    value, threshold_separator, threshold = value.partition("@")
+    confidence = None
+    if threshold_separator:
+        threshold = threshold.strip()
+        if not threshold.isascii() or not threshold.isdecimal() or not 0 <= int(threshold) <= 100:
+            raise ValueError("Minimum confidence must be a whole percentage from 0 to 100.")
+        confidence = int(threshold)
     gesture, _, action = value.partition("=")
     key, separator, mode = action.partition(":")
     mode = mode.strip().lower() if separator else "repeat"
@@ -94,17 +109,25 @@ def parse_binding(value, gestures=GESTURES):
         )
     if mode not in ("hold", "tap", "repeat"):
         raise ValueError(f"Invalid mode {mode!r}. Choose hold, tap, or repeat.")
-    return gesture, key, mode
+    return Binding(gesture, key, mode, confidence)
 
 
-def gesture_labels(result):
+def strongest_scores(matches):
+    scores = {}
+    for name, score in matches:
+        if name and name.lower() != "none":
+            label = name.lower()
+            scores[label] = max(scores.get(label, 0.0), score)
+    return scores
+
+
+def gesture_scores(result):
     if result is None:
-        return set()
-    return {
-        categories[0].category_name.lower()
-        for categories in result.gestures
-        if categories and categories[0].category_name
-    }
+        return {}
+    return strongest_scores(
+        (categories[0].category_name, categories[0].score)
+        for categories in result.gestures if categories
+    )
 
 
 KEY_DOWN_MS = 40
@@ -113,23 +136,24 @@ KEY_UP_MS = 80
 
 class GestureKeys:
     def __init__(self, bindings, emit=send_key):
-        self.bindings = bindings
+        self.bindings = [Binding(*binding) for binding in bindings]
         self.modes = {}
-        for _, key, mode in bindings:
-            if self.modes.setdefault(key, mode) != mode:
-                raise ValueError(f"All bindings for {key} must use the same mode.")
+        for binding in self.bindings:
+            if self.modes.setdefault(binding.key, binding.mode) != binding.mode:
+                raise ValueError(f"All bindings for {binding.key} must use the same mode.")
         self.emit = emit
         self.active = set()
         self.held = set()
         self.next_transition = {}
 
     def update(self, result, timestamp_ms, *, allow_mouse=True):
-        self.update_labels(gesture_labels(result), timestamp_ms, allow_mouse=allow_mouse)
+        self.update_scores(gesture_scores(result), timestamp_ms, allow_mouse=allow_mouse)
 
-    def update_labels(self, active_gestures, timestamp_ms, *, allow_mouse=True):
+    def update_scores(self, scores, timestamp_ms, *, allow_mouse=True):
         desired = {
-            key for gesture, key, _ in self.bindings
-            if gesture in active_gestures and (allow_mouse or key not in MOUSE_BUTTONS)
+            key for gesture, key, _, confidence in self.bindings
+            if gesture in scores and (allow_mouse or key not in MOUSE_BUTTONS)
+            and (confidence is None or scores[gesture] >= confidence / 100)
         }
         newly_active = desired - self.active
         self.active = desired
