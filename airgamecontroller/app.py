@@ -1,60 +1,231 @@
-"""Phase-one Windows desktop shell."""
+"""AirGameController Windows desktop app."""
 
 import argparse
 import sys
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QHBoxLayout, QLabel, QListWidget, QMainWindow,
-    QStackedWidget, QVBoxLayout, QWidget,
+    QApplication, QComboBox, QFormLayout, QHBoxLayout, QLabel, QListWidget,
+    QMainWindow, QPushButton, QSizePolicy, QSpinBox, QStackedWidget, QStyle,
+    QVBoxLayout, QWidget,
 )
 
+from airgamecontroller.bindings import BindingsPage
+from airgamecontroller.camera import Camera, RESULT_TIMEOUT_MS, now_ms, smoke_recognition
+from airgamecontroller.controls import GameControls, HOTKEY_TEXT, StopEventFilter, WindowsInput
 
-PAGES = (
-    ("Play", "Preview", "Camera preview will appear here."),
-    ("Gestures", "Your gestures", "Capture and train custom gestures in a later phase."),
-    ("Bindings", "Key bindings", "Gesture-to-key controls will appear here."),
-    ("Settings", "Settings", "Camera and data settings will appear here."),
-)
+
+PAGES = ("Play", "Gestures", "Bindings", "Settings")
 
 
 class MainWindow(QMainWindow):
-    def __init__(self):
+    def __init__(self, platform=None, bindings_path=None):
         super().__init__()
         self.setWindowTitle("AirGameController")
-        self.resize(820, 500)
+        self.setWindowIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay))
+        self.resize(960, 620)
 
+        self.platform = WindowsInput() if platform is None else platform
+        self.controls = GameControls(self.platform)
+        self.camera = None
+        self.displayed_at = None
+        self.camera_index = QSpinBox()
+        self.camera_index.setRange(0, 15)
+
+        self.bindings = BindingsPage(bindings_path)
+        self.bindings.changed.connect(self.disarm)
         self.navigation = QListWidget()
-        self.navigation.setFixedWidth(160)
+        self.navigation.setFixedWidth(150)
+        self.navigation.addItems(PAGES)
         self.pages = QStackedWidget()
-        for name, heading, description in PAGES:
-            self.navigation.addItem(name)
-            page = QWidget()
-            layout = QVBoxLayout(page)
-            title = QLabel(heading)
-            font = title.font()
-            font.setPointSize(22)
-            title.setFont(font)
-            layout.addWidget(title)
-            layout.addWidget(QLabel(description))
-            layout.addStretch()
-            self.pages.addWidget(page)
+        self.pages.addWidget(self.make_play_page())
+
+        gestures = QLabel("Use the built-in gestures listed on the Bindings page.")
+        gestures.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.pages.addWidget(gestures)
+        self.pages.addWidget(self.bindings)
+
+        settings = QWidget()
+        settings_layout = QFormLayout(settings)
+        settings_layout.addRow("Camera device index", self.camera_index)
+        settings_layout.addRow("Emergency stop", QLabel(HOTKEY_TEXT))
+        self.pages.addWidget(settings)
 
         self.navigation.currentRowChanged.connect(self.pages.setCurrentIndex)
         self.navigation.setCurrentRow(0)
-
         content = QWidget()
         layout = QHBoxLayout(content)
         layout.addWidget(self.navigation)
         layout.addWidget(self.pages, 1)
         self.setCentralWidget(content)
-        self.statusBar().showMessage("Keyboard output disarmed")
+        self.statusBar().showMessage(self.controls.status)
+
+        self.hwnd = int(self.winId())
+        self.stop_filter = StopEventFilter(self.hwnd, self.emergency_stop)
+        self.hotkey_ready = self.platform.register_stop(self.hwnd)
+        if self.hotkey_ready:
+            QApplication.instance().installNativeEventFilter(self.stop_filter)
+        else:
+            self.arm_button.setEnabled(False)
+            self.arm_button.setToolTip(f"{HOTKEY_TEXT} is unavailable. Close any app using it and reopen.")
+
+        self.timer = QTimer(self)
+        self.timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self.timer.timeout.connect(self.update_play)
+        self.timer.start(20)
+
+    def make_play_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        controls = QHBoxLayout()
+        self.camera_button = QPushButton("Start camera")
+        self.camera_button.clicked.connect(self.toggle_camera)
+        self.target = QComboBox()
+        self.target.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.target.setMinimumContentsLength(16)
+        refresh = QPushButton("Refresh windows")
+        refresh.clicked.connect(self.refresh_windows)
+        self.arm_button = QPushButton("Arm")
+        self.arm_button.clicked.connect(self.toggle_arm)
+        self.target.currentIndexChanged.connect(self.disarm)
+        for widget in (self.camera_button, self.target, refresh, self.arm_button):
+            controls.addWidget(widget)
+        layout.addLayout(controls)
+
+        self.preview = QLabel("Camera stopped")
+        self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.preview.setMinimumHeight(270)
+        self.preview.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
+        self.preview.setStyleSheet("QLabel { background: #161a21; color: white; }")
+        layout.addWidget(self.preview, 1)
+        self.gestures = QLabel("No hands detected")
+        self.camera_status = QLabel("Camera stopped")
+        self.camera_status.setWordWrap(True)
+        self.key_status = QLabel("Keys down: none")
+        for label in (self.gestures, self.key_status, self.camera_status):
+            layout.addWidget(label)
+        self.refresh_windows()
+        return page
+
+    def refresh_windows(self):
+        preferred = self.target.currentData()
+        self.target.blockSignals(True)
+        self.target.clear()
+        self.target.addItem("Select game window", None)
+        for title, target in self.platform.windows():
+            self.target.addItem(title, target)
+        index = self.target.findData(preferred)
+        self.target.setCurrentIndex(max(index, 0))
+        self.target.blockSignals(False)
+        if preferred is not None and index < 0:
+            self.controls.disarm("Disarmed: game window unavailable")
+
+    def toggle_camera(self):
+        if self.camera and self.camera.thread.is_alive():
+            self.disarm()
+            self.camera.stop()
+            self.camera_button.setEnabled(False)
+            self.camera_status.setText("Stopping camera...")
+            return
+        self.displayed_at = None
+        self.camera = Camera(self.camera_index.value())
+        self.camera_button.setText("Stop camera")
+        self.camera_index.setEnabled(False)
+        self.camera.start()
+
+    def latest_result(self, timestamp):
+        if not self.camera or self.camera.stop_requested.is_set():
+            return None
+        snapshot, _ = self.camera.snapshot()
+        if snapshot and timestamp - snapshot[0] <= RESULT_TIMEOUT_MS:
+            return snapshot
+        return None
+
+    def toggle_arm(self):
+        if self.controls.target:
+            self.disarm()
+            return
+        timestamp = now_ms()
+        if not self.hotkey_ready or not self.latest_result(timestamp):
+            self.statusBar().showMessage("Start the camera and wait for recognition before arming.")
+            return
+        try:
+            self.controls.arm(self.target.currentData(), self.bindings.bindings, timestamp)
+        except (RuntimeError, ValueError) as error:
+            self.statusBar().showMessage(str(error))
+
+    def disarm(self):
+        self.controls.disarm()
+        self.statusBar().showMessage(self.controls.status)
+
+    def emergency_stop(self):
+        self.controls.disarm(f"Disarmed with {HOTKEY_TEXT}")
+        self.statusBar().showMessage(self.controls.status)
+
+    def update_play(self):
+        timestamp = now_ms()
+        snapshot = self.latest_result(timestamp)
+        result = snapshot[2] if snapshot is not None else None
+        previous_status = self.controls.status
+        self.controls.tick(result, timestamp)
+        if self.controls.status != previous_status or self.controls.target:
+            self.statusBar().showMessage(self.controls.status)
+        self.arm_button.setText("Disarm" if self.controls.target else "Arm")
+        keys = ", ".join(sorted(self.controls.keys.held)) or "none"
+        self.key_status.setText(f"Keys down: {keys}")
+        if self.camera is None:
+            return
+        _, status = self.camera.snapshot()
+        alive = self.camera.thread.is_alive()
+        self.camera_status.setText("Stopping camera..." if alive and self.camera.stop_requested.is_set() else status)
+        if not alive:
+            self.camera_button.setText("Start camera")
+            self.camera_button.setEnabled(True)
+            self.camera_index.setEnabled(True)
+        if snapshot is None:
+            self.preview.setText("Waiting for camera frames" if alive else "Camera stopped")
+            self.gestures.setText("No current gesture")
+            return
+        captured_at, rgb, result = snapshot
+        if self.displayed_at == captured_at:
+            return
+        self.displayed_at = captured_at
+        pixels = rgb[:, ::-1].copy()
+        height, width, _ = pixels.shape
+        image = QImage(pixels.data, width, height, pixels.strides[0], QImage.Format.Format_RGB888)
+        self.preview.setPixmap(QPixmap.fromImage(image).scaled(
+            self.preview.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation,
+        ))
+        labels = []
+        for hand, categories in zip(result.handedness, result.gestures):
+            side = hand[0].category_name if hand else "Hand"
+            gesture = categories[0] if categories else None
+            if gesture and gesture.category_name not in ("", "None"):
+                name = gesture.category_name.replace("_", " ")
+                labels.append(f"{side}: {name} ({gesture.score:.0%})")
+            else:
+                labels.append(f"{side}: No recognized gesture")
+        self.gestures.setText("  |  ".join(labels) or "No hands detected")
+
+    def closeEvent(self, event):
+        self.timer.stop()
+        self.controls.disarm()
+        if self.hotkey_ready:
+            QApplication.instance().removeNativeEventFilter(self.stop_filter)
+            self.platform.unregister_stop(self.hwnd)
+        if self.camera:
+            self.camera.stop()
+            self.camera.thread.join(timeout=0.3)
+        super().closeEvent(event)
 
 
 def main():
-    parser = argparse.ArgumentParser(description="AirGameController Windows desktop shell.")
-    parser.add_argument("--smoke-test", action="store_true", help="Verify desktop startup and exit.")
+    parser = argparse.ArgumentParser(description="AirGameController Windows desktop app.")
+    parser.add_argument("--smoke-test", action="store_true", help="Verify navigation and bundled recognition.")
     args = parser.parse_args()
+    if args.smoke_test:
+        smoke_recognition()
 
     app = QApplication([sys.argv[0]])
     window = MainWindow()
@@ -67,8 +238,8 @@ def main():
                 if window.pages.currentIndex() != row:
                     app.exit(1)
                     return
-            print("AirGameController desktop smoke test passed.", flush=True)
-            app.quit()
+            print("AirGameController desktop and MediaPipe smoke test passed.", flush=True)
+            window.close()
 
         QTimer.singleShot(0, check_shell)
 
