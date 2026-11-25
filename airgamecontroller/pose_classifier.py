@@ -1,0 +1,147 @@
+"""Small CPU classifier for static MediaPipe hand poses."""
+
+from dataclasses import dataclass
+
+import numpy as np
+
+
+NEUTRAL = "none"
+SIDES = ("left", "right")
+HAND_POLICIES = (*SIDES, "either")
+MIN_SAMPLES = 3
+MAX_DISTANCE = 0.22
+MIN_MARGIN = 0.035
+
+
+def hand_features(points):
+    """Remove hand position and scale while preserving pose orientation."""
+    points = np.asarray(points, dtype=float)
+    if points.shape != (21, 3) or not np.isfinite(points).all():
+        raise ValueError("Expected 21 finite 3D hand landmarks.")
+    centered = points - points[0]
+    scale = np.linalg.norm(centered[[5, 9, 13, 17]], axis=1).mean()
+    if scale < 1e-6:
+        raise ValueError("Hand landmarks have insufficient extent.")
+    return centered / scale
+
+
+def pose_variants(pose):
+    yield pose
+    for degrees in (-8, 8):
+        angle = np.deg2rad(degrees)
+        cos, sin = np.cos(angle), np.sin(angle)
+        rotation = np.array([[cos, -sin, 0], [sin, cos, 0], [0, 0, 1]])
+        yield pose @ rotation.T
+
+
+@dataclass
+class PoseClassifier:
+    examples: dict
+    policies: dict
+    mirror_from: str | None = None
+
+    @classmethod
+    def fit(cls, samples, mirror_from=None):
+        groups = {}
+        policies = {}
+        for label, points, side, policy in samples:
+            if side not in SIDES or policy not in HAND_POLICIES:
+                raise ValueError("Capture is missing a valid hand and policy. Re-record with a new profile.")
+            if policies.setdefault(label, policy) != policy:
+                raise ValueError(f"All captures for {label!r} must use the same hand policy.")
+            if policy != "either" and side != policy:
+                raise ValueError(f"{label!r} contains a capture from the wrong hand.")
+            groups.setdefault(label, {}).setdefault(side, []).append(hand_features(points))
+        if NEUTRAL not in groups or len(groups) < 2:
+            raise ValueError("Record neutral ('none') and at least one custom gesture.")
+        if policies[NEUTRAL] != "either":
+            raise ValueError("Neutral captures must use the Either hand policy.")
+
+        examples = {}
+        for label, by_side in groups.items():
+            policy = policies[label]
+            required_sides = SIDES if policy == "either" else (policy,)
+            if mirror_from and policy == "either":
+                required_sides = (mirror_from,)
+            examples[label] = {}
+            for side in required_sides:
+                poses = by_side.get(side, [])
+                if len(poses) < MIN_SAMPLES:
+                    raise ValueError(f"{label!r} needs at least {MIN_SAMPLES} {side}-hand captures.")
+                examples[label][side] = np.array([list(pose_variants(pose)) for pose in poses])
+        return cls(examples, policies, mirror_from)
+
+    def predict(self, points, side):
+        if side not in SIDES:
+            return None
+        pose = hand_features(points)
+        distances = []
+        for label, by_side in self.examples.items():
+            if self.policies[label] not in ("either", side):
+                continue
+            source = self.mirror_from if self.policies[label] == "either" else None
+            examples = by_side.get(source or side, by_side.get("legacy"))
+            if examples is None:
+                continue
+            # Reflect only lateral position, using the unmirrored camera's handedness.
+            query = pose * [-1, 1, 1] if source and source != side else pose
+            errors = np.sqrt(np.mean((examples - query) ** 2, axis=(-2, -1)))
+            closest = np.sort(errors.min(axis=1))[:MIN_SAMPLES]
+            distances.append((float(closest.mean()), label))
+        if len(distances) < 2:
+            return None
+        distances.sort()
+        (best, label), (second, _) = distances[:2]
+        if label == NEUTRAL or best > MAX_DISTANCE or second - best < MIN_MARGIN:
+            return None
+        return label
+
+    def to_dict(self):
+        return {
+            "version": 2,
+            "policies": self.policies,
+            "mirror_from": self.mirror_from,
+            "examples": {
+                label: {side: poses.tolist() for side, poses in by_side.items()}
+                for label, by_side in self.examples.items()
+            },
+        }
+
+    @classmethod
+    def from_dict(cls, model):
+        version = model.get("version")
+        raw_examples = model["examples"]
+        if version == 1:
+            raw_examples = {label: {"legacy": poses} for label, poses in raw_examples.items()}
+            policies = dict.fromkeys(raw_examples, "either")
+            mirror_from = None
+        elif version == 2:
+            policies = model["policies"]
+            mirror_from = model["mirror_from"]
+        else:
+            raise ValueError("Unsupported classifier format.")
+        if (NEUTRAL not in raw_examples or len(raw_examples) < 2
+                or policies.keys() != raw_examples.keys()
+                or any(policy not in HAND_POLICIES for policy in policies.values())
+                or mirror_from not in (*SIDES, None)):
+            raise ValueError("Classifier contains invalid hand policies.")
+        examples = {}
+        for label, by_side in raw_examples.items():
+            policy = policies[label]
+            if policy == "either":
+                expected = {mirror_from} if mirror_from else set(SIDES)
+            else:
+                expected = {policy}
+            if set(by_side) != expected and not (
+                mirror_from is None and policy == "either" and set(by_side) == {"legacy"}
+            ):
+                raise ValueError("Classifier contains inconsistent hand data.")
+            examples[label] = {}
+            for side, values in by_side.items():
+                poses = np.asarray(values, dtype=float)
+                if poses.ndim != 4 or poses.shape[1:] != (3, 21, 3):
+                    raise ValueError("Classifier contains malformed landmarks.")
+                if len(poses) < MIN_SAMPLES or not np.isfinite(poses).all():
+                    raise ValueError("Classifier contains invalid examples.")
+                examples[label][side] = poses
+        return cls(examples, policies, mirror_from)
