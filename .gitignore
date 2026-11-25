@@ -1,0 +1,9 @@
+/AppStructure.ipynb
+
+# Local environments and generated Windows packages
+/.venv*/
+/__pycache__/
+__pycache__/
+/build/
+/dist/
+/release/
