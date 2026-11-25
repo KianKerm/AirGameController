@@ -1,13 +1,19 @@
 from pathlib import Path
 
+from PyInstaller.utils.hooks import collect_dynamic_libs
+
 
 ROOT = Path(SPECPATH).parent
+ICON = ROOT / "airgamecontroller" / "assets" / "app.ico"
 
 analysis = Analysis(
     [str(ROOT / "airgamecontroller" / "app.py")],
     pathex=[str(ROOT)],
-    binaries=[],
-    datas=[],
+    binaries=collect_dynamic_libs("mediapipe"),
+    datas=[
+        (str(ROOT / "gesture_recognizer.task"), "."),
+        (str(ICON), "airgamecontroller/assets"),
+    ],
     hiddenimports=[],
 )
 archive = PYZ(analysis.pure)
@@ -18,6 +24,7 @@ executable = EXE(
     exclude_binaries=True,
     name="AirGameController",
     console=True,
+    icon=str(ICON),
     upx=False,
 )
 bundle = COLLECT(
