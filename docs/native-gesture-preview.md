@@ -26,3 +26,25 @@ The classifier uses CPU-based nearest-example matching with mild rotations,
 wrist centering, scale normalization, and provisional rejection thresholds.
 The live preview shows labels only. PySide6 integration and custom gesture
 keyboard output will follow validation of the classifier.
+
+## Compare both-hand captures with landmark mirroring
+
+Start a new profile for this test. Older models still open in preview, but
+older captures lack handedness and cannot be used for hand-aware training.
+
+```powershell
+.\.venv\Scripts\python.exe -m airgamecontroller.custom_gestures --profile hands record pinch --hand either
+.\.venv\Scripts\python.exe -m airgamecontroller.custom_gestures --profile hands record none
+.\.venv\Scripts\python.exe -m airgamecontroller.custom_gestures --profile hands train
+.\.venv\Scripts\python.exe -m airgamecontroller.custom_gestures --profile hands preview
+.\.venv\Scripts\python.exe -m airgamecontroller.custom_gestures --profile hands --mirror-from left train
+.\.venv\Scripts\python.exe -m airgamecontroller.custom_gestures --profile hands --mirror-from left preview
+```
+
+Either is the default and prompts for five left-hand and then five
+right-hand captures, one hand at a time. Choose --hand left or --hand right
+for a gesture that should activate only with that hand. Record neutral
+examples for both hands. Use fresh right-hand gesture, neutral, and
+look-alike attempts in both previews and compare correct predictions and
+false activations. The mirror experiment uses only the chosen source
+hand's captures for Either labels and saves its own model.
