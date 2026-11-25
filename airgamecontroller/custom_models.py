@@ -49,30 +49,6 @@ def delete_model(root, path):
     path.unlink()
 
 
-def remove_generated(path, label=None):
-    removed = 0
-    for checkpoint in (path, previous_model(path)):
-        try:
-            model, payload = read_model(checkpoint)
-        except FileNotFoundError:
-            continue
-        changed = False
-        for name, sides in model.examples.items():
-            if label is not None and label != name:
-                continue
-            count = sum(model.generated[name].values())
-            if count:
-                removed += count
-                changed = True
-                for side, poses in sides.items():
-                    sides[side] = poses[:, :1]
-                    model.generated[name][side] = 0
-        if changed:
-            payload.update(model.to_dict())
-            write_json(checkpoint, payload)
-    return removed
-
-
 def write_json(path, payload):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f"{path.name}.{uuid4().hex}.tmp")

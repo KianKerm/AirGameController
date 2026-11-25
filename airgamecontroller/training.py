@@ -66,7 +66,11 @@ def train(samples_folder, model_path, mirror_from=None, augmentation="basic", *,
     classifier = PoseClassifier.fit(samples, mirror_from, augmentation, generated_count)
     trained = perf_counter()
     payload = classifier.to_dict()
-    payload["capture_hashes"] = sorted({fingerprint(sample) for sample in samples})
+    hashes_by_label = {}
+    for sample in samples:
+        hashes_by_label.setdefault(sample[0], set()).add(fingerprint(sample))
+    payload["capture_hashes_by_label"] = {label: sorted(hashes) for label, hashes in hashes_by_label.items()}
+    payload["capture_hashes"] = sorted({item for group in hashes_by_label.values() for item in group})
     evaluation = ""
     if holdout_folder is not None:
         evaluation = score(classifier, payload, load_samples(holdout_folder), require_coverage=True)

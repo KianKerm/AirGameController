@@ -16,11 +16,13 @@ from airgamecontroller.bindings import BindingsWorkspace
 from airgamecontroller.camera import Camera, CustomPrediction, MODEL_ASSET, RESULT_TIMEOUT_MS, now_ms, smoke_recognition
 from airgamecontroller.controls import GameControls, HOTKEY_TEXT, StopEventFilter, WindowsInput
 from airgamecontroller.custom_models import available_models, local_data, read_model
+from airgamecontroller.profiles_ui import ModelsPage, confirm_deletion
 from airgamecontroller.training_ui import TrainingPage
+from airgamecontroller.user_data import delete_all_data
 from gesture_keys import gesture_labels
 
 
-PAGES = ("Play", "Gestures", "Bindings", "Settings")
+PAGES = ("Play", "Models/Profiles", "Gestures", "Bindings", "Settings")
 
 class MainWindow(QMainWindow):
     def __init__(self, platform=None, bindings_path=None, model_root=None):
@@ -47,8 +49,10 @@ class MainWindow(QMainWindow):
 
         self.training = TrainingPage(self.camera_index.value, self.play_camera_active,
                                      data_root=self.model_root.parent)
-        self.training.models_changed.connect(self.refresh_models)
-        self.training.models_changed.connect(self.bindings.refresh_models)
+        self.models = ModelsPage(self.model_root.parent, self.data_busy)
+        self.models.changed.connect(self.refresh_user_data)
+        self.training.data_changed.connect(self.refresh_user_data)
+        self.pages.addWidget(self.models)
         self.pages.addWidget(self.training)
         self.pages.addWidget(self.bindings)
 
@@ -56,6 +60,9 @@ class MainWindow(QMainWindow):
         settings_layout = QFormLayout(settings)
         settings_layout.addRow("Camera device index", self.camera_index)
         settings_layout.addRow("Emergency stop", QLabel(HOTKEY_TEXT))
+        reset = QPushButton("Delete all user data")
+        reset.clicked.connect(self.reset_user_data)
+        settings_layout.addRow(reset)
         self.pages.addWidget(settings)
 
         self.navigation.currentRowChanged.connect(self.pages.setCurrentIndex)
@@ -80,6 +87,44 @@ class MainWindow(QMainWindow):
         self.timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.timer.timeout.connect(self.update_play)
         self.timer.start(20)
+
+    def data_busy(self):
+        return self.play_camera_active() or self.training.capture_active() or self.training.busy()
+
+    def refresh_user_data(self):
+        self.refresh_models()
+        self.bindings.refresh_models()
+        self.training.refresh_profiles()
+        self.models.refresh()
+
+    def reset_user_data(self):
+        if self.data_busy():
+            self.statusBar().showMessage("Stop the camera and wait for training before resetting the app.")
+            return
+        if not confirm_deletion(
+            self, "Delete all user data?",
+            "This permanently deletes all custom models, profiles, captures, training data, and "
+            "keyboard and mouse bindings. It resets the app to its defaults and cannot be undone.",
+        ):
+            return
+        self.disarm()
+        try:
+            delete_all_data(self.model_root.parent)
+        except (OSError, ValueError) as error:
+            self.refresh_user_data()
+            self.statusBar().showMessage(f"Reset could not finish: {error}")
+            return
+        self.training.reset()
+        self.camera = None
+        self.displayed_at = None
+        self.camera_index.setValue(0)
+        self.target.setCurrentIndex(0)
+        self.preview.setText("Camera stopped")
+        self.camera_status.setText("Camera stopped")
+        self.gestures.setText("No hands detected")
+        self.models.status.clear()
+        self.refresh_user_data()
+        self.statusBar().showMessage("User data deleted. Defaults restored.")
 
     def make_play_page(self):
         page = QWidget()
