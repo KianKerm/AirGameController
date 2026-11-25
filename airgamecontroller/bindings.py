@@ -1,4 +1,4 @@
-"""Edit and persist the desktop app's built-in gesture bindings."""
+"""Edit and persist gesture bindings for built-in and custom models."""
 
 import json
 import os
@@ -10,6 +10,8 @@ from PySide6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
+from airgamecontroller.custom_models import available_models, read_model
+from airgamecontroller.pose_classifier import NEUTRAL
 from gesture_keys import GESTURES, KEY_CODES, MOUSE_BUTTONS, GestureKeys, parse_binding
 
 
@@ -21,13 +23,28 @@ def binding_path():
     return data / "AirGameController" / "profiles" / "desktop-bindings.json"
 
 
+def load_bindings(path, gestures):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+    if data["version"] != 1 or not isinstance(data["bindings"], list):
+        raise ValueError("Unsupported binding file.")
+    allowed = {item.lower() for item in gestures}
+    entries = [parse_binding(entry, gestures=None) for entry in data["bindings"]]
+    bindings = [item for item in entries if item[0] in allowed]
+    GestureKeys(bindings)
+    return bindings
+
+
 class BindingsPage(QWidget):
     changed = Signal()
 
-    def __init__(self, path=None):
+    def __init__(self, path=None, gestures=GESTURES):
         super().__init__()
         self.path = path if path is not None else binding_path()
         self.bindings = []
+        self.gestures = gestures
         self.message = QLabel()
         self.message.setWordWrap(True)
         self.table = QTableWidget(0, 3)
@@ -37,7 +54,7 @@ class BindingsPage(QWidget):
         self.table.horizontalHeader().setStretchLastSection(True)
 
         self.gesture = QComboBox()
-        for gesture in GESTURES:
+        for gesture in self.gestures:
             self.gesture.addItem(gesture.replace("_", " "), gesture.lower())
         self.key = QComboBox()
         for key in KEY_CODES:
@@ -63,15 +80,7 @@ class BindingsPage(QWidget):
 
     def load(self):
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-            if data["version"] != 1 or not isinstance(data["bindings"], list):
-                raise ValueError("Unsupported binding file.")
-            bindings = [parse_binding(item) for item in data["bindings"] if isinstance(item, str)]
-            if len(bindings) != len(data["bindings"]):
-                raise ValueError("Invalid binding entry.")
-            GestureKeys(bindings)
-        except FileNotFoundError:
-            return
+            bindings = load_bindings(self.path, self.gestures)
         except (OSError, AttributeError, TypeError, ValueError, KeyError) as error:
             self.message.setText(f"Could not load saved bindings: {error}")
             return
@@ -80,7 +89,7 @@ class BindingsPage(QWidget):
 
     def refresh(self):
         self.table.setRowCount(len(self.bindings))
-        names = {name.lower(): name.replace("_", " ") for name in GESTURES}
+        names = {name.lower(): name.replace("_", " ") for name in self.gestures}
         for row, (gesture, key, mode) in enumerate(self.bindings):
             for column, value in enumerate((names[gesture], MOUSE_LABELS.get(key, key), mode.title())):
                 self.table.setItem(row, column, QTableWidgetItem(value))
@@ -109,6 +118,8 @@ class BindingsPage(QWidget):
         self.changed.emit()
 
     def add_binding(self):
+        if not self.gestures:
+            return
         binding = (self.gesture.currentData(), self.key.currentData(), self.mode.currentText().lower())
         if binding in self.bindings:
             self.message.setText("That binding already exists.")
@@ -130,3 +141,65 @@ class BindingsPage(QWidget):
         rows = {index.row() for index in self.table.selectedIndexes()}
         if rows:
             self.save([binding for row, binding in enumerate(self.bindings) if row not in rows])
+
+
+
+class BindingsWorkspace(QWidget):
+    changed = Signal()
+
+    def __init__(self, model_root, path=None):
+        super().__init__()
+        self.model_root = model_root
+        self.path = path if path is not None else binding_path()
+        self.picker = QComboBox()
+        self.editor = None
+        self.layout = QVBoxLayout(self)
+        form = QHBoxLayout()
+        form.addWidget(QLabel("Model profile"))
+        form.addWidget(self.picker, 1)
+        self.layout.addLayout(form)
+        self.picker.currentIndexChanged.connect(self.open_editor)
+        self.refresh_models()
+
+    def refresh_models(self):
+        selected = self.picker.currentData()
+        self.picker.blockSignals(True)
+        self.picker.clear()
+        self.picker.addItem("Built-in gestures", None)
+        for name, path in available_models(self.model_root):
+            self.picker.addItem(f"Custom: {name}", str(path))
+        self.picker.setCurrentIndex(max(self.picker.findData(selected), 0))
+        self.picker.blockSignals(False)
+        self.open_editor()
+
+    def open_editor(self):
+        if self.editor is not None:
+            self.layout.removeWidget(self.editor)
+            self.editor.deleteLater()
+        model = self.picker.currentData()
+        if model:
+            try:
+                classifier, _ = read_model(Path(model))
+            except (OSError, ValueError) as error:
+                self.editor = QLabel(f"Could not load this model: {error}")
+                self.editor.setWordWrap(True)
+                self.layout.addWidget(self.editor, 1)
+                return
+            self.editor = BindingsPage(self.profile_path(model), self.gestures(classifier))
+        else:
+            self.editor = BindingsPage(self.path)
+        self.editor.changed.connect(self.changed)
+        self.layout.addWidget(self.editor, 1)
+
+    def profile_path(self, model):
+        model = Path(model)
+        return self.path.parent / "custom-bindings" / model.parent.name / model.name
+
+    @staticmethod
+    def gestures(classifier):
+        return tuple(sorted(classifier.policies.keys() - {NEUTRAL}))
+
+    def for_model(self, model, classifier):
+        if model is None:
+            return load_bindings(self.path, GESTURES)
+        return load_bindings(self.profile_path(model), self.gestures(classifier))

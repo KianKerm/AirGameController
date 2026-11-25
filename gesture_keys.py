@@ -78,13 +78,16 @@ def keyboard_event(user32, key, pressed):
     return Input(1, InputData(ki=KeyboardInput(0, scan_code & 0xFF, flags, 0, 0)))
 
 
-def parse_binding(value):
+def parse_binding(value, gestures=GESTURES):
+    if not isinstance(value, str):
+        raise ValueError("Invalid binding entry.")
     gesture, _, action = value.partition("=")
     key, separator, mode = action.partition(":")
     mode = mode.strip().lower() if separator else "repeat"
     gesture = gesture.strip().lower()
     key = key.strip().upper()
-    if gesture not in {name.lower() for name in GESTURES} or (key not in KEY_CODES and key not in MOUSE_BUTTONS):
+    if (not gesture or (gestures is not None and gesture not in {name.lower() for name in gestures})
+            or (key not in KEY_CODES and key not in MOUSE_BUTTONS)):
         raise ValueError(
             f"Invalid binding {value!r}. Use GESTURE=KEY with a supported key or mouse button. "
             f"Gestures: {', '.join(GESTURES)}."
@@ -92,6 +95,16 @@ def parse_binding(value):
     if mode not in ("hold", "tap", "repeat"):
         raise ValueError(f"Invalid mode {mode!r}. Choose hold, tap, or repeat.")
     return gesture, key, mode
+
+
+def gesture_labels(result):
+    if result is None:
+        return set()
+    return {
+        categories[0].category_name.lower()
+        for categories in result.gestures
+        if categories and categories[0].category_name
+    }
 
 
 KEY_DOWN_MS = 40
@@ -111,13 +124,9 @@ class GestureKeys:
         self.next_transition = {}
 
     def update(self, result, timestamp_ms, *, allow_mouse=True):
-        active_gestures = set()
-        if result is not None:
-            active_gestures = {
-                categories[0].category_name.lower()
-                for categories in result.gestures
-                if categories and categories[0].category_name
-            }
+        self.update_labels(gesture_labels(result), timestamp_ms, allow_mouse=allow_mouse)
+
+    def update_labels(self, active_gestures, timestamp_ms, *, allow_mouse=True):
         desired = {
             key for gesture, key, _ in self.bindings
             if gesture in active_gestures and (allow_mouse or key not in MOUSE_BUTTONS)

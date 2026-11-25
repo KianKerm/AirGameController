@@ -121,20 +121,20 @@ class GameControls:
         except RuntimeError as error:
             self.status = f"{reason}. {error}"
 
-    def tick(self, result, timestamp):
+    def tick(self, labels, timestamp):
         if not self.target:
             if self.keys.held:
                 self.disarm(self.status)
             return
         if not self.platform.exists(self.target):
             self.disarm("Output off: selected program closed")
-        elif result is None:
+        elif labels is None:
             self.disarm("Output off: camera or recognition unavailable")
         else:
             try:
                 if self.platform.focused(self.target):
                     allow_mouse = not self.has_mouse or self.platform.pointer_over(self.target)
-                    self.keys.update(result, timestamp, allow_mouse=allow_mouse)
+                    self.keys.update_labels(labels, timestamp, allow_mouse=allow_mouse)
                     status = "Output active" if allow_mouse else "Output active | Mouse paused outside selected window"
                     self.status = f"{status} | Stop: {HOTKEY_TEXT}"
                 else:

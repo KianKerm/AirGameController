@@ -12,11 +12,12 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from airgamecontroller.bindings import BindingsPage
+from airgamecontroller.bindings import BindingsWorkspace
 from airgamecontroller.camera import Camera, CustomPrediction, MODEL_ASSET, RESULT_TIMEOUT_MS, now_ms, smoke_recognition
 from airgamecontroller.controls import GameControls, HOTKEY_TEXT, StopEventFilter, WindowsInput
 from airgamecontroller.custom_models import available_models, local_data, read_model
 from airgamecontroller.training_ui import TrainingPage
+from gesture_keys import gesture_labels
 
 
 PAGES = ("Play", "Gestures", "Bindings", "Settings")
@@ -36,7 +37,7 @@ class MainWindow(QMainWindow):
         self.camera_index = QSpinBox()
         self.camera_index.setRange(0, 15)
 
-        self.bindings = BindingsPage(bindings_path)
+        self.bindings = BindingsWorkspace(self.model_root, bindings_path)
         self.bindings.changed.connect(self.disarm)
         self.navigation = QListWidget()
         self.navigation.setFixedWidth(150)
@@ -47,6 +48,7 @@ class MainWindow(QMainWindow):
         self.training = TrainingPage(self.camera_index.value, self.play_camera_active,
                                      data_root=self.model_root.parent)
         self.training.models_changed.connect(self.refresh_models)
+        self.training.models_changed.connect(self.bindings.refresh_models)
         self.pages.addWidget(self.training)
         self.pages.addWidget(self.bindings)
 
@@ -190,8 +192,6 @@ class MainWindow(QMainWindow):
         return None
 
     def toggle_arm(self):
-        if self.model_picker.currentData():
-            return
         if self.controls.target:
             self.disarm()
             return
@@ -200,8 +200,9 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("Start the camera and wait for recognition before enabling output.")
             return
         try:
-            self.controls.arm(self.target.currentData(), self.bindings.bindings)
-        except (RuntimeError, ValueError) as error:
+            bindings = self.bindings.for_model(self.model_picker.currentData(), self.camera.classifier)
+            self.controls.arm(self.target.currentData(), bindings)
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError) as error:
             self.statusBar().showMessage(str(error))
 
     def disarm(self):
@@ -217,18 +218,11 @@ class MainWindow(QMainWindow):
         snapshot = self.latest_result(timestamp)
         result = snapshot[2] if snapshot is not None else None
         previous_status = self.controls.status
-        self.controls.tick(None if isinstance(result, CustomPrediction) else result, timestamp)
+        labels = result.labels() if isinstance(result, CustomPrediction) else gesture_labels(result)
+        self.controls.tick(labels if result is not None else None, timestamp)
         if self.controls.status != previous_status or self.controls.target:
             self.statusBar().showMessage(self.controls.status)
         enabled = self.controls.target is not None
-        custom = bool(self.model_picker.currentData())
-        self.arm_button.setEnabled(self.hotkey_ready and not custom)
-        if custom:
-            self.arm_button.setToolTip("Custom models are preview-only during validation.")
-        elif self.hotkey_ready:
-            self.arm_button.setToolTip("")
-        else:
-            self.arm_button.setToolTip(f"{HOTKEY_TEXT} is unavailable. Close any app using it and reopen.")
         self.arm_button.setChecked(enabled)
         self.arm_button.setText("Output on" if enabled else "Output off")
         keys = ", ".join(sorted(self.controls.keys.held)) or "none"
