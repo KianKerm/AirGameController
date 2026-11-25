@@ -27,10 +27,27 @@ def record_sample(folder, label, frame, points, side, policy):
         raise
 
 
+def sample_records(folder):
+    for path in sorted(folder.glob("*.json")):
+        yield path, json.loads(path.read_text(encoding="utf-8"))
+
+
+def sample_counts(folder):
+    return Counter(data["label"] for _, data in sample_records(folder))
+
+
+def delete_gesture_samples(folders, label):
+    paths = [path for folder in folders for path, data in sample_records(folder)
+             if data["label"] == label]
+    for path in paths:
+        path.with_suffix(".jpg").unlink(missing_ok=True)
+        path.unlink()
+    return len(paths)
+
+
 def load_samples(folder):
     samples = []
-    for path in sorted(folder.glob("*.json")):
-        data = json.loads(path.read_text(encoding="utf-8"))
+    for _, data in sample_records(folder):
         samples.append((data["label"], data["points"], data.get("side"), data.get("policy")))
     if not samples:
         raise ValueError(f"No captures found in {folder}.")

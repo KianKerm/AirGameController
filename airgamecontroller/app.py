@@ -15,17 +15,11 @@ from PySide6.QtWidgets import (
 from airgamecontroller.bindings import BindingsPage
 from airgamecontroller.camera import Camera, CustomPrediction, MODEL_ASSET, RESULT_TIMEOUT_MS, now_ms, smoke_recognition
 from airgamecontroller.controls import GameControls, HOTKEY_TEXT, StopEventFilter, WindowsInput
-from airgamecontroller.custom_models import local_data, read_model
+from airgamecontroller.custom_models import available_models, local_data, read_model
 from airgamecontroller.training_ui import TrainingPage
 
 
 PAGES = ("Play", "Gestures", "Bindings", "Settings")
-CUSTOM_MODEL_NAMES = {
-    "landmark-classifier.json": "",
-    "landmark-classifier-mirror-left.json": " (mirror from left)",
-    "landmark-classifier-mirror-right.json": " (mirror from right)",
-}
-
 
 class MainWindow(QMainWindow):
     def __init__(self, platform=None, bindings_path=None, model_root=None):
@@ -149,10 +143,8 @@ class MainWindow(QMainWindow):
         self.model_picker.blockSignals(True)
         self.model_picker.clear()
         self.model_picker.addItem("Built-in gestures", None)
-        for path in sorted(self.model_root.glob("*/landmark-classifier*.json")):
-            if path.name in CUSTOM_MODEL_NAMES and path.is_file():
-                label = path.parent.name + CUSTOM_MODEL_NAMES[path.name]
-                self.model_picker.addItem(f"Custom: {label}", str(path))
+        for label, path in available_models(self.model_root):
+            self.model_picker.addItem(f"Custom: {label}", str(path))
         index = self.model_picker.findData(selected)
         self.model_picker.setCurrentIndex(max(index, 0))
         self.model_picker.blockSignals(False)

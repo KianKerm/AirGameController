@@ -1,33 +1,36 @@
 """Record, train, and evaluate custom gesture models from the desktop."""
 
 from functools import partial
+from pathlib import Path
 
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
-    QPlainTextEdit, QPushButton, QSizePolicy, QSpinBox, QVBoxLayout, QWidget,
+    QAbstractItemView, QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
+    QMessageBox, QPlainTextEdit, QPushButton, QSizePolicy, QSpinBox, QTableWidget,
+    QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from airgamecontroller.camera import Camera, RESULT_TIMEOUT_MS, now_ms
-from airgamecontroller.custom_models import local_data, model_identifier, model_path, restore_model
+from airgamecontroller.custom_models import (
+    available_models, delete_model, local_data, model_identifier, model_path, restore_model,
+)
 from airgamecontroller.pose_classifier import MIN_SAMPLES, NEUTRAL, SIDES
-from airgamecontroller.training import evaluate, record_sample, train
+from airgamecontroller.training import delete_gesture_samples, record_sample, sample_counts, sample_records, train
 
 
 class CaptureDialog(QDialog):
-    def __init__(self, parent, camera, folder, label, count, policy):
+    def __init__(self, parent, camera, folders, label, count, policy):
         super().__init__(parent)
         self.setWindowTitle(f"Capture {label}")
         self.resize(680, 500)
         self.camera = camera
-        self.folder = folder
+        holdout_count = max(6, 2 * ((count + 3) // 4)) if policy == "either" else max(3, (count + 1) // 2)
+        self.steps = (("Training", folders[0], count), ("Holdout", folders[1], holdout_count))
+        self.step = 0
         self.label = label
         self.policy = policy
-        self.targets = {policy: count}
-        if policy == "either":
-            self.targets = {"left": count // 2, "right": count - count // 2}
-        self.captured = dict.fromkeys(self.targets, 0)
+        self.saved = [0, 0]
         self.last_capture = -1000
         self.displayed_at = None
         self.snapshot = None
@@ -43,12 +46,18 @@ class CaptureDialog(QDialog):
         self.error.setWordWrap(True)
         self.capture = QPushButton("Capture")
         self.capture.clicked.connect(self.save)
-        close = QPushButton("Done")
-        close.clicked.connect(self.accept)
+        self.next_button = QPushButton()
+        self.next_button.clicked.connect(self.advance)
+        close = QPushButton("Cancel")
+        close.clicked.connect(self.reject)
+        self.step_heading = QLabel()
+        self.step_heading.setWordWrap(True)
         buttons = QHBoxLayout()
         buttons.addWidget(self.capture)
+        buttons.addWidget(self.next_button)
         buttons.addWidget(close)
         layout = QVBoxLayout(self)
+        layout.addWidget(self.step_heading)
         layout.addWidget(self.preview, 1)
         layout.addWidget(self.status)
         layout.addWidget(self.error)
@@ -56,6 +65,31 @@ class CaptureDialog(QDialog):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
         self.timer.start(30)
+        self.start_step()
+
+    def start_step(self):
+        name, self.folder, count = self.steps[self.step]
+        self.targets = {self.policy: count}
+        if self.policy == "either":
+            self.targets = {"left": count // 2, "right": count - count // 2}
+        self.captured = dict.fromkeys(self.targets, 0)
+        self.snapshot = None
+        self.error.clear()
+        self.next_button.setText("Next" if self.step == 0 else "Done")
+        self.next_button.setEnabled(False)
+        instruction = ("Capture varied examples of this gesture." if self.step == 0 else
+                       "Relax your hand, then remake the gesture at a different angle or distance.")
+        self.step_heading.setText(f"Step {self.step + 1} of 2: {name} samples. {instruction}")
+        self.refresh()
+
+    def advance(self):
+        if any(self.captured[side] < limit for side, limit in self.targets.items()):
+            return
+        if self.step == 0:
+            self.step = 1
+            self.start_step()
+        else:
+            self.accept()
 
     def refresh(self):
         snapshot, status = self.camera.snapshot()
@@ -78,8 +112,9 @@ class CaptureDialog(QDialog):
         progress = " | ".join(f"{side.title()} {self.captured[side]}/{limit}"
                               for side, limit in self.targets.items())
         expected = next((side for side, limit in self.targets.items() if self.captured[side] < limit), None)
+        self.next_button.setEnabled(expected is None)
         if expected is None:
-            self.capture_blocker = "All requested samples are saved. Click Done to close."
+            self.capture_blocker = f"All samples for this step are saved. Click {self.next_button.text()}."
             self.status.setText(f"{progress} | Finished")
         elif hand is None:
             self.capture_blocker = f"Show only your {expected} hand, fully visible inside the frame."
@@ -108,6 +143,7 @@ class CaptureDialog(QDialog):
             return
         self.error.clear()
         self.captured[side] += 1
+        self.saved[self.step] += 1
         self.last_capture = timestamp
         self.refresh()
 
@@ -147,9 +183,8 @@ class TrainingPage(QWidget):
 
         names = QFormLayout()
         self.profile = QLineEdit("test")
-        self.holdout = QLineEdit("test-eval")
         self.label = QLineEdit()
-        self.label.setPlaceholderText("Example: pinch or none for neutral")
+        self.label.setPlaceholderText("Example: pinch")
         self.policy = QComboBox()
         for option in ("either", "left", "right"):
             self.policy.addItem(option.title(), option)
@@ -166,9 +201,9 @@ class TrainingPage(QWidget):
         for side in SIDES:
             self.mirror.addItem(f"Mirror from {side} (experimental)", side)
         for title, widget in (
-            ("Training profile", self.profile), ("Holdout profile", self.holdout),
+            ("Training profile", self.profile),
             ("Capture label", self.label), ("Capture hand", self.policy),
-            ("Captures per session", self.count), ("Augmentation", self.augmentation),
+            ("Training samples per gesture", self.count), ("Augmentation", self.augmentation),
             ("Hand matching", self.mirror),
         ):
             names.addRow(title, widget)
@@ -176,10 +211,9 @@ class TrainingPage(QWidget):
         layout = QVBoxLayout(self)
         layout.addLayout(names)
         self.buttons = []
+        layout.addWidget(QLabel("Capture at least two different gestures. Each session collects training and holdout samples."))
         for actions in (
-            (("Capture training samples", partial(self.capture, False)),
-             ("Capture holdout samples", partial(self.capture, True))),
-            (("Train model", self.train_model), ("Evaluate holdout", self.evaluate_model),
+            (("Capture samples", self.capture), ("Train model", self.train_model),
              ("Restore previous model", self.restore)),
         ):
             row = QHBoxLayout()
@@ -189,17 +223,104 @@ class TrainingPage(QWidget):
                 row.addWidget(button)
                 self.buttons.append(button)
             layout.addLayout(row)
+        self.samples = QTableWidget(0, 3)
+        self.samples.setHorizontalHeaderLabels(["Gesture", "Training samples", "Holdout samples"])
+        self.samples.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.samples.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.samples.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.samples.horizontalHeader().setStretchLastSection(True)
+        self.samples.setMinimumHeight(100)
+        layout.addWidget(self.samples, 1)
+        remove_samples = QPushButton("Delete selected gesture samples")
+        remove_samples.clicked.connect(self.remove_samples)
+        self.buttons.append(remove_samples)
+        layout.addWidget(remove_samples)
+
+        model_row = QHBoxLayout()
+        self.saved_models = QComboBox()
+        remove_model = QPushButton("Delete selected model")
+        remove_model.clicked.connect(self.remove_model)
+        self.buttons.append(remove_model)
+        model_row.addWidget(QLabel("Saved custom models"))
+        model_row.addWidget(self.saved_models, 1)
+        model_row.addWidget(remove_model)
+        layout.addLayout(model_row)
+
         self.results = QPlainTextEdit()
         self.results.setReadOnly(True)
         self.results.setPlaceholderText("Training time, evaluation scores, and model status appear here.")
         layout.addWidget(self.results, 1)
+        self.profile.editingFinished.connect(self.refresh_samples)
+        self.refresh_samples()
+        self.refresh_models()
 
-    def profiles(self):
-        name = model_identifier(self.profile.text())
-        holdout = model_identifier(self.holdout.text())
-        if name == holdout:
-            raise ValueError("Use a different profile for fresh holdout captures.")
-        return name, holdout
+    def sample_folders(self):
+        profile = model_identifier(self.profile.text())
+        primary = self.data_root / "samples" / profile
+        return primary, primary / "holdout"
+
+    def refresh_samples(self):
+        self.samples.setRowCount(0)
+        try:
+            training, holdout = map(sample_counts, self.sample_folders())
+        except (OSError, ValueError, KeyError) as error:
+            self.results.setPlainText(str(error))
+            return
+        for row, label in enumerate(sorted(training.keys() | holdout.keys())):
+            self.samples.insertRow(row)
+            for col, text in enumerate((label, str(training[label]), str(holdout[label]))):
+                self.samples.setItem(row, col, QTableWidgetItem(text))
+        self.samples.resizeColumnsToContents()
+
+    def refresh_models(self):
+        previous = self.saved_models.currentData()
+        self.saved_models.clear()
+        self.saved_models.addItem("Select saved custom model", None)
+        for name, path in available_models(self.data_root / "models"):
+            self.saved_models.addItem(name, str(path))
+        self.saved_models.setCurrentIndex(max(self.saved_models.findData(previous), 0))
+
+    def remove_samples(self):
+        row = self.samples.currentRow()
+        if row < 0:
+            self.results.setPlainText("Select a gesture in the sample table.")
+            return
+        label = self.samples.item(row, 0).text()
+        if not self.confirm_delete("Delete gesture samples?",
+                                   f"Delete training and holdout captures for {label!r}? Saved models are kept."):
+            return
+        try:
+            count = delete_gesture_samples(self.sample_folders(), label)
+            self.results.setPlainText(f"Deleted {count} captures for {label}.")
+        except (OSError, ValueError, KeyError) as error:
+            self.results.setPlainText(str(error))
+        self.refresh_samples()
+
+    def remove_model(self):
+        selected = self.saved_models.currentData()
+        if not selected:
+            self.results.setPlainText("Select a saved custom model.")
+            return
+        if self.play_camera_active():
+            self.results.setPlainText("Stop the Play camera before deleting a model.")
+            return
+        if not self.confirm_delete("Delete custom model?", "Delete this custom model and its rollback checkpoint? Captures are kept."):
+            return
+        try:
+            delete_model(self.data_root / "models", Path(selected))
+        except (OSError, ValueError) as error:
+            self.results.setPlainText(str(error))
+        else:
+            self.results.setPlainText("Custom model deleted.")
+        self.refresh_models()
+        self.models_changed.emit()
+
+    def confirm_delete(self, title, message):
+        answer = QMessageBox.question(
+            self, title, message, QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return answer == QMessageBox.StandardButton.Yes
 
     def capture_active(self):
         return self.capture_camera is not None and self.capture_camera.thread.is_alive()
@@ -207,31 +328,33 @@ class TrainingPage(QWidget):
     def busy(self):
         return self.job is not None
 
-    def capture(self, holdout):
+    def capture(self):
         if self.play_camera_active() or self.capture_active():
             self.results.setPlainText("Stop the Play camera and wait for it to close before recording.")
             return
         try:
-            train_name = model_identifier(self.profile.text())
-            holdout_name = self.profiles()[1] if holdout else None
+            folders = self.sample_folders()
             label = model_identifier(self.label.text())
             policy = self.policy.currentData()
-            if label == NEUTRAL and policy != "either":
-                raise ValueError("Choose Either for neutral captures.")
+            if label == NEUTRAL:
+                raise ValueError("Neutral recognition is automatic. Enter a custom gesture name.")
+            if any(data["label"] == label and data.get("policy") != policy
+                   for folder in folders for _, data in sample_records(folder)):
+                raise ValueError("Use the saved hand policy for this gesture, or delete its old samples first.")
             count = self.count.value()
             minimum = MIN_SAMPLES * (2 if policy == "either" else 1)
             if count < minimum:
                 raise ValueError(f"Select at least {minimum} captures for {policy}.")
-        except ValueError as error:
+        except (OSError, ValueError, KeyError) as error:
             self.results.setPlainText(str(error))
             return
-        profile = holdout_name if holdout else train_name
-        folder = self.data_root / "samples" / profile
         self.capture_camera = Camera(self.camera_index(), capture_landmarks=True)
-        dialog = CaptureDialog(self, self.capture_camera, folder, label, count, policy)
+        dialog = CaptureDialog(self, self.capture_camera, folders, label, count, policy)
         self.capture_camera.start()
         dialog.exec()
-        self.results.setPlainText(f"Saved {sum(dialog.captured.values())} {label} captures to {profile}.")
+        training, holdout = dialog.saved
+        self.results.setPlainText(f"{label}: saved {training} training and {holdout} holdout samples.")
+        self.refresh_samples()
         dialog.deleteLater()
 
     def run_job(self, title, task, refresh_models=False):
@@ -253,6 +376,7 @@ class TrainingPage(QWidget):
 
     def refresh_after_success(self, _message, success):
         if success:
+            self.refresh_models()
             self.models_changed.emit()
 
     def job_finished(self):
@@ -269,18 +393,9 @@ class TrainingPage(QWidget):
             return
         mirror = self.mirror.currentData()
         model = model_path(self.data_root, name, mirror)
-        task = partial(train, self.data_root / "samples" / name, model, mirror,
-                       self.augmentation.currentData())
-        self.run_job("Training on CPU...", task, refresh_models=True)
-
-    def evaluate_model(self):
-        try:
-            name, holdout = self.profiles()
-        except ValueError as error:
-            self.results.setPlainText(str(error))
-            return
-        model = model_path(self.data_root, name, self.mirror.currentData())
-        self.run_job("Evaluating fresh captures...", partial(evaluate, model, self.data_root / "samples" / holdout))
+        training, holdout = self.sample_folders()
+        task = partial(train, training, model, mirror, self.augmentation.currentData(), holdout_folder=holdout)
+        self.run_job("Training and evaluating on CPU...", task, refresh_models=True)
 
     def restore(self):
         try:

@@ -9,6 +9,13 @@ from uuid import uuid4
 from airgamecontroller.pose_classifier import PoseClassifier
 
 
+MODEL_LABELS = {
+    "landmark-classifier.json": "",
+    "landmark-classifier-mirror-left.json": " (mirror from left)",
+    "landmark-classifier-mirror-right.json": " (mirror from right)",
+}
+
+
 def local_data():
     base = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
     return base / "AirGameController"
@@ -27,6 +34,19 @@ def model_identifier(value):
 def model_path(root, profile, mirror_from=None):
     suffix = f"-mirror-{mirror_from}" if mirror_from else ""
     return root / "models" / profile / f"landmark-classifier{suffix}.json"
+
+
+def available_models(root):
+    for path in sorted(root.glob("*/landmark-classifier*.json")):
+        if path.name in MODEL_LABELS and path.is_file():
+            yield path.parent.name + MODEL_LABELS[path.name], path
+
+
+def delete_model(root, path):
+    if path.name not in MODEL_LABELS or path.parent.resolve().parent != root.resolve():
+        raise ValueError("Select a saved custom model.")
+    previous_model(path).unlink(missing_ok=True)
+    path.unlink()
 
 
 def write_json(path, payload):
