@@ -110,7 +110,7 @@ class GameControls:
             raise ValueError("Save at least one gesture binding.")
         self.keys = GestureKeys(bindings) if self.emit is None else GestureKeys(bindings, self.emit)
         self.target = target
-        self.has_mouse = any(key in MOUSE_BUTTONS for _, key, _ in bindings)
+        self.has_mouse = any(binding.key in MOUSE_BUTTONS for binding in self.keys.bindings)
         self.status = "Output on | Waiting for selected program focus"
 
     def disarm(self, reason="Keyboard output disarmed"):
@@ -121,20 +121,20 @@ class GameControls:
         except RuntimeError as error:
             self.status = f"{reason}. {error}"
 
-    def tick(self, result, timestamp):
+    def tick(self, scores, timestamp):
         if not self.target:
             if self.keys.held:
                 self.disarm(self.status)
             return
         if not self.platform.exists(self.target):
             self.disarm("Output off: selected program closed")
-        elif result is None:
+        elif scores is None:
             self.disarm("Output off: camera or recognition unavailable")
         else:
             try:
                 if self.platform.focused(self.target):
                     allow_mouse = not self.has_mouse or self.platform.pointer_over(self.target)
-                    self.keys.update(result, timestamp, allow_mouse=allow_mouse)
+                    self.keys.update_scores(scores, timestamp, allow_mouse=allow_mouse)
                     status = "Output active" if allow_mouse else "Output active | Mouse paused outside selected window"
                     self.status = f"{status} | Stop: {HOTKEY_TEXT}"
                 else:

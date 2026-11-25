@@ -38,7 +38,7 @@ def draw_gestures(frame, result):
 
 
 def run_camera(camera_index, model_path, gesture_keys):
-    quit_keys = (27,) if any(key == "Q" for _, key, _ in gesture_keys.bindings) else (27, ord("q"))
+    quit_keys = (27,) if any(binding.key == "Q" for binding in gesture_keys.bindings) else (27, ord("q"))
     latest_result = None
     result_lock = Lock()
 

@@ -12,6 +12,7 @@ analysis = Analysis(
     binaries=collect_dynamic_libs("mediapipe"),
     datas=[
         (str(ROOT / "gesture_recognizer.task"), "."),
+        (str(ROOT / "models" / "hand_landmarker.task"), "models"),
         (str(ICON), "airgamecontroller/assets"),
     ],
     hiddenimports=[],
