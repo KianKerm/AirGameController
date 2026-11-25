@@ -75,7 +75,7 @@ class StopEventFilter(QAbstractNativeEventFilter):
     def nativeEventFilter(self, event_type, message):
         if event_type == b"windows_generic_MSG":
             msg = wintypes.MSG.from_address(int(message))
-            if msg.message == 0x0312 and msg.wParam == HOTKEY_ID and msg.hwnd == self.hwnd:
+            if msg.message == 0x0312 and msg.wParam == HOTKEY_ID and msg.hWnd == self.hwnd:
                 self.stop()
                 return True, 0
         return False, 0
