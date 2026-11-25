@@ -9,6 +9,14 @@ GESTURES = (
 KEY_CODES = {key: ord(key) for key in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"}
 KEY_CODES.update(SPACE=0x20, LEFT=0x25, UP=0x26, RIGHT=0x27, DOWN=0x28)
 
+MOUSE_BUTTONS = {
+    "MOUSE_LEFT": (0x0002, 0x0004, 0),
+    "MOUSE_RIGHT": (0x0008, 0x0010, 0),
+    "MOUSE_MIDDLE": (0x0020, 0x0040, 0),
+    "MOUSE_X1": (0x0080, 0x0100, 1),
+    "MOUSE_X2": (0x0080, 0x0100, 2),
+}
+
 ULONG_PTR = ctypes.c_size_t
 
 
@@ -47,6 +55,17 @@ def send_key(key, pressed):
     send_input = user32.SendInput
     send_input.argtypes = (wintypes.UINT, ctypes.POINTER(Input), ctypes.c_int)
     send_input.restype = wintypes.UINT
+    if key in MOUSE_BUTTONS:
+        down, up, button = MOUSE_BUTTONS[key]
+        event = Input(0, InputData(mi=MouseInput(0, 0, button, down if pressed else up, 0, 0)))
+    else:
+        event = keyboard_event(user32, key, pressed)
+    if send_input(1, ctypes.byref(event), ctypes.sizeof(event)) != 1:
+        action = "press" if pressed else "release"
+        raise RuntimeError(f"Windows could not {action} {key}.")
+
+
+def keyboard_event(user32, key, pressed):
     scan_code = user32.MapVirtualKeyW(KEY_CODES[key], 4)
     if not scan_code:
         raise RuntimeError(f"Windows could not map key {key} to a scan code.")
@@ -56,9 +75,7 @@ def send_key(key, pressed):
         flags |= 0x01  # KEYEVENTF_EXTENDEDKEY
     if not pressed:
         flags |= 0x02  # KEYEVENTF_KEYUP
-    event = Input(1, InputData(ki=KeyboardInput(0, scan_code & 0xFF, flags, 0, 0)))
-    if send_input(1, ctypes.byref(event), ctypes.sizeof(event)) != 1:
-        raise RuntimeError(f"Windows could not send {'key-down' if pressed else 'key-up'} for {key}.")
+    return Input(1, InputData(ki=KeyboardInput(0, scan_code & 0xFF, flags, 0, 0)))
 
 
 def parse_binding(value):
@@ -67,9 +84,9 @@ def parse_binding(value):
     mode = mode.strip().lower() if separator else "repeat"
     gesture = gesture.strip().lower()
     key = key.strip().upper()
-    if gesture not in {name.lower() for name in GESTURES} or key not in KEY_CODES:
+    if gesture not in {name.lower() for name in GESTURES} or (key not in KEY_CODES and key not in MOUSE_BUTTONS):
         raise ValueError(
-            f"Invalid binding {value!r}. Use GESTURE=KEY with a letter, digit, SPACE, or arrow name. "
+            f"Invalid binding {value!r}. Use GESTURE=KEY with a supported key or mouse button. "
             f"Gestures: {', '.join(GESTURES)}."
         )
     if mode not in ("hold", "tap", "repeat"):
@@ -93,7 +110,7 @@ class GestureKeys:
         self.held = set()
         self.next_transition = {}
 
-    def update(self, result, timestamp_ms):
+    def update(self, result, timestamp_ms, *, allow_mouse=True):
         active_gestures = set()
         if result is not None:
             active_gestures = {
@@ -101,12 +118,18 @@ class GestureKeys:
                 for categories in result.gestures
                 if categories and categories[0].category_name
             }
-        desired = {key for gesture, key, _ in self.bindings if gesture in active_gestures}
+        desired = {
+            key for gesture, key, _ in self.bindings
+            if gesture in active_gestures and (allow_mouse or key not in MOUSE_BUTTONS)
+        }
         newly_active = desired - self.active
         self.active = desired
 
         for key, mode in self.modes.items():
-            if mode == "tap":
+            if key in MOUSE_BUTTONS and not allow_mouse:
+                self.release(self.held & {key})
+                self.next_transition.pop(key, None)
+            elif mode == "tap":
                 if key in self.held and timestamp_ms >= self.next_transition[key]:
                     self.release({key})
                 if key in newly_active and key not in self.held:

@@ -6,7 +6,7 @@ import os
 
 from PySide6.QtCore import QAbstractNativeEventFilter
 
-from gesture_keys import GestureKeys
+from gesture_keys import GestureKeys, MOUSE_BUTTONS
 
 
 HOTKEY_ID = 1
@@ -20,6 +20,9 @@ class WindowsInput:
         for name, args, result in (
             ("EnumWindows", (self.enum_proc, wintypes.LPARAM), wintypes.BOOL),
             ("GetForegroundWindow", (), wintypes.HWND),
+            ("GetCursorPos", (ctypes.POINTER(wintypes.POINT),), wintypes.BOOL),
+            ("WindowFromPoint", (wintypes.POINT,), wintypes.HWND),
+            ("GetAncestor", (wintypes.HWND, wintypes.UINT), wintypes.HWND),
             ("IsWindow", (wintypes.HWND,), wintypes.BOOL),
             ("IsWindowVisible", (wintypes.HWND,), wintypes.BOOL),
             ("GetWindowThreadProcessId", (wintypes.HWND, ctypes.POINTER(wintypes.DWORD)), wintypes.DWORD),
@@ -58,6 +61,13 @@ class WindowsInput:
     def focused(self, target):
         return self.api.GetForegroundWindow() == target[0]
 
+    def pointer_over(self, target):
+        position = wintypes.POINT()
+        if not self.api.GetCursorPos(ctypes.byref(position)):
+            return False
+        hwnd = self.api.WindowFromPoint(position)
+        return bool(hwnd) and self.api.GetAncestor(hwnd, 2) == target[0]  # GA_ROOT
+
     def register_stop(self, hwnd):
         modifiers = 0x0002 | 0x0004 | 0x4000  # Ctrl, Shift, no repeat
         return bool(self.api.RegisterHotKey(hwnd, HOTKEY_ID, modifiers, 0x7A))
@@ -87,26 +97,24 @@ class GameControls:
         self.emit = emit
         self.keys = GestureKeys(())
         self.target = None
-        self.deadline = 0
-        self.engaged = False
+        self.has_mouse = False
         self.status = "Keyboard output disarmed"
 
-    def arm(self, target, bindings, timestamp):
+    def arm(self, target, bindings):
         self.disarm()
         if self.keys.held:
             raise RuntimeError("Could not release previous keys. Try disarming again.")
         if not target or not self.platform.exists(target):
-            raise ValueError("Select an open game window.")
+            raise ValueError("Select an open program window.")
         if not bindings:
             raise ValueError("Save at least one gesture binding.")
         self.keys = GestureKeys(bindings) if self.emit is None else GestureKeys(bindings, self.emit)
         self.target = target
-        self.deadline = timestamp + 5000
-        self.status = "Switch to the selected game within 5 seconds"
+        self.has_mouse = any(key in MOUSE_BUTTONS for _, key, _ in bindings)
+        self.status = "Output on | Waiting for selected program focus"
 
     def disarm(self, reason="Keyboard output disarmed"):
         self.target = None
-        self.engaged = False
         self.status = reason
         try:
             self.keys.release(self.keys.held)
@@ -119,15 +127,20 @@ class GameControls:
                 self.disarm(self.status)
             return
         if not self.platform.exists(self.target):
-            self.disarm("Disarmed: game window closed")
+            self.disarm("Output off: selected program closed")
         elif result is None:
-            self.disarm("Disarmed: camera or recognition unavailable")
-        elif self.platform.focused(self.target):
-            self.engaged = True
-            self.status = f"Keyboard output armed | Stop: {HOTKEY_TEXT}"
+            self.disarm("Output off: camera or recognition unavailable")
+        else:
             try:
-                self.keys.update(result, timestamp)
+                if self.platform.focused(self.target):
+                    allow_mouse = not self.has_mouse or self.platform.pointer_over(self.target)
+                    self.keys.update(result, timestamp, allow_mouse=allow_mouse)
+                    status = "Output active" if allow_mouse else "Output active | Mouse paused outside selected window"
+                    self.status = f"{status} | Stop: {HOTKEY_TEXT}"
+                else:
+                    self.keys.release(self.keys.held)
+                    self.keys.active.clear()
+                    self.keys.next_transition.clear()
+                    self.status = "Output on | Waiting for selected program focus"
             except RuntimeError as error:
-                self.disarm(f"Disarmed: {error}")
-        elif self.engaged or timestamp >= self.deadline:
-            self.disarm("Disarmed: selected game is not focused")
+                self.disarm(f"Output off: {error}")

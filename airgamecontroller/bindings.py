@@ -6,11 +6,14 @@ from pathlib import Path
 
 from PySide6.QtCore import QIODevice, QSaveFile, Signal
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QHBoxLayout, QLabel, QPushButton,
+    QAbstractItemView, QComboBox, QHBoxLayout, QLabel, QMessageBox, QPushButton,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from gesture_keys import GESTURES, KEY_CODES, GestureKeys, parse_binding
+from gesture_keys import GESTURES, KEY_CODES, MOUSE_BUTTONS, GestureKeys, parse_binding
+
+
+MOUSE_LABELS = dict(zip(MOUSE_BUTTONS, ("Mouse left", "Mouse right", "Mouse middle", "Mouse X1", "Mouse X2")))
 
 
 def binding_path():
@@ -28,7 +31,7 @@ class BindingsPage(QWidget):
         self.message = QLabel()
         self.message.setWordWrap(True)
         self.table = QTableWidget(0, 3)
-        self.table.setHorizontalHeaderLabels(["Gesture", "Key", "Action"])
+        self.table.setHorizontalHeaderLabels(["Gesture", "Input", "Action"])
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.horizontalHeader().setStretchLastSection(True)
@@ -37,7 +40,10 @@ class BindingsPage(QWidget):
         for gesture in GESTURES:
             self.gesture.addItem(gesture.replace("_", " "), gesture.lower())
         self.key = QComboBox()
-        self.key.addItems(list(KEY_CODES))
+        for key in KEY_CODES:
+            self.key.addItem(key, key)
+        for button, label in MOUSE_LABELS.items():
+            self.key.addItem(label, button)
         self.mode = QComboBox()
         self.mode.addItems(["Hold", "Tap", "Repeat"])
         add = QPushButton("Add binding")
@@ -76,7 +82,7 @@ class BindingsPage(QWidget):
         self.table.setRowCount(len(self.bindings))
         names = {name.lower(): name.replace("_", " ") for name in GESTURES}
         for row, (gesture, key, mode) in enumerate(self.bindings):
-            for column, value in enumerate((names[gesture], key, mode.title())):
+            for column, value in enumerate((names[gesture], MOUSE_LABELS.get(key, key), mode.title())):
                 self.table.setItem(row, column, QTableWidgetItem(value))
         self.table.resizeColumnsToContents()
 
@@ -103,10 +109,21 @@ class BindingsPage(QWidget):
         self.changed.emit()
 
     def add_binding(self):
-        binding = (self.gesture.currentData(), self.key.currentText(), self.mode.currentText().lower())
+        binding = (self.gesture.currentData(), self.key.currentData(), self.mode.currentText().lower())
         if binding in self.bindings:
             self.message.setText("That binding already exists.")
             return
+        gesture, new_input, _ = binding
+        if any(existing == gesture and bound_input != new_input
+               for existing, bound_input, _ in self.bindings):
+            answer = QMessageBox.question(
+                self, "Multiple inputs for one gesture",
+                "This gesture already has an input. It will trigger multiple inputs together. Add this binding?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
         self.save([*self.bindings, binding])
 
     def remove_selected(self):

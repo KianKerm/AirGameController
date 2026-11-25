@@ -86,7 +86,8 @@ class MainWindow(QMainWindow):
         self.target.setMinimumContentsLength(16)
         refresh = QPushButton("Refresh windows")
         refresh.clicked.connect(self.refresh_windows)
-        self.arm_button = QPushButton("Arm")
+        self.arm_button = QPushButton("Output off")
+        self.arm_button.setCheckable(True)
         self.arm_button.clicked.connect(self.toggle_arm)
         self.target.currentIndexChanged.connect(self.disarm)
         for widget in (self.camera_button, self.target, refresh, self.arm_button):
@@ -102,7 +103,7 @@ class MainWindow(QMainWindow):
         self.gestures = QLabel("No hands detected")
         self.camera_status = QLabel("Camera stopped")
         self.camera_status.setWordWrap(True)
-        self.key_status = QLabel("Keys down: none")
+        self.key_status = QLabel("Inputs down: none")
         for label in (self.gestures, self.key_status, self.camera_status):
             layout.addWidget(label)
         self.refresh_windows()
@@ -112,14 +113,14 @@ class MainWindow(QMainWindow):
         preferred = self.target.currentData()
         self.target.blockSignals(True)
         self.target.clear()
-        self.target.addItem("Select game window", None)
+        self.target.addItem("Select program window", None)
         for title, target in self.platform.windows():
             self.target.addItem(title, target)
         index = self.target.findData(preferred)
         self.target.setCurrentIndex(max(index, 0))
         self.target.blockSignals(False)
         if preferred is not None and index < 0:
-            self.controls.disarm("Disarmed: game window unavailable")
+            self.controls.disarm("Output off: selected program unavailable")
             self.statusBar().showMessage(self.controls.status)
 
     def toggle_camera(self):
@@ -149,10 +150,10 @@ class MainWindow(QMainWindow):
             return
         timestamp = now_ms()
         if not self.hotkey_ready or not self.latest_result(timestamp):
-            self.statusBar().showMessage("Start the camera and wait for recognition before arming.")
+            self.statusBar().showMessage("Start the camera and wait for recognition before enabling output.")
             return
         try:
-            self.controls.arm(self.target.currentData(), self.bindings.bindings, timestamp)
+            self.controls.arm(self.target.currentData(), self.bindings.bindings)
         except (RuntimeError, ValueError) as error:
             self.statusBar().showMessage(str(error))
 
@@ -161,7 +162,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(self.controls.status)
 
     def emergency_stop(self):
-        self.controls.disarm(f"Disarmed with {HOTKEY_TEXT}")
+        self.controls.disarm(f"Output off: {HOTKEY_TEXT}")
         self.statusBar().showMessage(self.controls.status)
 
     def update_play(self):
@@ -172,9 +173,11 @@ class MainWindow(QMainWindow):
         self.controls.tick(result, timestamp)
         if self.controls.status != previous_status or self.controls.target:
             self.statusBar().showMessage(self.controls.status)
-        self.arm_button.setText("Disarm" if self.controls.target else "Arm")
+        enabled = self.controls.target is not None
+        self.arm_button.setChecked(enabled)
+        self.arm_button.setText("Output on" if enabled else "Output off")
         keys = ", ".join(sorted(self.controls.keys.held)) or "none"
-        self.key_status.setText(f"Keys down: {keys}")
+        self.key_status.setText(f"Inputs down: {keys}")
         if self.camera is None:
             return
         _, status = self.camera.snapshot()
