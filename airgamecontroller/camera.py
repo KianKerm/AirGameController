@@ -9,7 +9,7 @@ import cv2
 import mediapipe as mp
 import numpy as np
 
-from airgamecontroller.hand_landmarks import create_landmarker, usable_hand
+from airgamecontroller.hand_landmarks import create_landmarker, usable_hand, usable_hands
 
 
 MODEL_ASSET = Path(__file__).resolve().parents[1] / "gesture_recognizer.task"
@@ -33,17 +33,25 @@ def create_recognizer(callback):
 
 
 @dataclass(frozen=True)
+class HandMatch:
+    side: str
+    label: str | None
+    confidence: float
+
+
+@dataclass(frozen=True)
 class CustomPrediction:
-    side: str | None = None
-    label: str | None = None
+    hands: tuple[HandMatch, ...]
+
+    def labels(self):
+        return {hand.label for hand in self.hands if hand.label is not None}
 
 
 def custom_prediction(result, classifier):
-    hand = usable_hand(result)
-    if hand is None:
-        return CustomPrediction()
-    side, points = hand
-    return CustomPrediction(side, classifier.predict(points, side))
+    return CustomPrediction(tuple(
+        HandMatch(side, *classifier.predict_match(points, side))
+        for side, points in usable_hands(result)
+    ))
 
 
 def smoke_recognition():

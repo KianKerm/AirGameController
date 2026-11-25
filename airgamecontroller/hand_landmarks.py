@@ -25,17 +25,30 @@ def create_landmarker(callback):
 
 
 def usable_hand(result):
-    if len(result.hand_landmarks) != 1 or len(result.hand_world_landmarks) != 1:
+    if len(result.hand_landmarks) != 1:
         return None
+    hands = list(usable_hands(result))
+    return hands[0] if len(hands) == 1 else None
+
+
+def usable_hands(result):
+    for image_points, world_points, handedness in zip(
+        result.hand_landmarks, result.hand_world_landmarks, result.handedness,
+    ):
+        points = usable_landmarks(image_points, world_points)
+        if points is not None and handedness:
+            side = handedness[0].category_name.lower()
+            if side in SIDES:
+                yield side, points
+
+
+def usable_landmarks(image_points, world_points):
     if any(not (0.01 <= point.x <= 0.99 and 0.01 <= point.y <= 0.99)
-           for point in result.hand_landmarks[0]):
+           for point in image_points):
         return None
-    points = [(point.x, point.y, point.z) for point in result.hand_world_landmarks[0]]
+    points = [(point.x, point.y, point.z) for point in world_points]
     try:
         hand_features(points)
     except ValueError:
         return None
-    if len(result.handedness) != 1 or not result.handedness[0]:
-        return None
-    side = result.handedness[0][0].category_name.lower()
-    return (side, points) if side in SIDES else None
+    return points

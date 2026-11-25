@@ -259,9 +259,12 @@ class MainWindow(QMainWindow):
             self.preview.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation,
         ))
         if isinstance(result, CustomPrediction):
-            label = result.label or "Neutral / unknown"
-            text = f"{result.side.title()}: {label}" if result.side else "Show one fully visible hand"
-            self.gestures.setText(text)
+            labels = [
+                f"{hand.side.title()}: {hand.label} ({hand.confidence:.0%} match)"
+                if hand.label is not None else f"{hand.side.title()}: Neutral / unknown"
+                for hand in result.hands
+            ]
+            self.gestures.setText("  |  ".join(labels) or "No hands detected")
             return
         labels = []
         for hand, categories in zip(result.handedness, result.gestures):

@@ -80,8 +80,11 @@ class PoseClassifier:
         return cls(examples, policies, mirror_from, augmentation)
 
     def predict(self, points, side):
+        return self.predict_match(points, side)[0]
+
+    def predict_match(self, points, side):
         if side not in SIDES:
-            return None
+            return None, 0.0
         pose = hand_features(points)
         distances = []
         for label, by_side in self.examples.items():
@@ -97,13 +100,13 @@ class PoseClassifier:
             closest = np.sort(errors.min(axis=1))[:MIN_SAMPLES]
             distances.append((float(closest.mean()), label))
         if not distances:
-            return None
+            return None, 0.0
         distances.sort()
         best, label = distances[0]
         ambiguous = len(distances) > 1 and distances[1][0] - best < MIN_MARGIN
         if label == NEUTRAL or best > MAX_DISTANCE or ambiguous:
-            return None
-        return label
+            return None, 0.0
+        return label, max(0.0, 1.0 - best / MAX_DISTANCE)
 
     def to_dict(self):
         return {

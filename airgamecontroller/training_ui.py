@@ -4,7 +4,7 @@ from functools import partial
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtGui import QImage, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
     QMessageBox, QPlainTextEdit, QPushButton, QSizePolicy, QSpinBox, QTableWidget,
@@ -46,9 +46,14 @@ class CaptureDialog(QDialog):
         self.error.setWordWrap(True)
         self.capture = QPushButton("Capture")
         self.capture.clicked.connect(self.save)
+        self.capture.setDefault(True)
+        self.space_capture = QShortcut(QKeySequence("Space"), self)
+        self.space_capture.activated.connect(self.save)
         self.next_button = QPushButton()
+        self.next_button.setAutoDefault(False)
         self.next_button.clicked.connect(self.advance)
         close = QPushButton("Cancel")
+        close.setAutoDefault(False)
         close.clicked.connect(self.reject)
         self.step_heading = QLabel()
         self.step_heading.setWordWrap(True)
@@ -58,6 +63,7 @@ class CaptureDialog(QDialog):
         buttons.addWidget(close)
         layout = QVBoxLayout(self)
         layout.addWidget(self.step_heading)
+        layout.addWidget(QLabel("Press Space or click Capture to record a sample."))
         layout.addWidget(self.preview, 1)
         layout.addWidget(self.status)
         layout.addWidget(self.error)
@@ -77,6 +83,7 @@ class CaptureDialog(QDialog):
         self.error.clear()
         self.next_button.setText("Next" if self.step == 0 else "Done")
         self.next_button.setEnabled(False)
+        self.capture.setFocus()
         instruction = ("Capture varied examples of this gesture." if self.step == 0 else
                        "Relax your hand, then remake the gesture at a different angle or distance.")
         self.step_heading.setText(f"Step {self.step + 1} of 2: {name} samples. {instruction}")
