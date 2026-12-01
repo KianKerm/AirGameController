@@ -6,7 +6,7 @@ import os
 
 from PySide6.QtCore import QAbstractNativeEventFilter
 
-from gesture_keys import GestureKeys, MOUSE_BUTTONS
+from airgamecontroller.gesture_keys import GestureKeys, MOUSE_BUTTONS
 
 
 HOTKEY_ID = 1

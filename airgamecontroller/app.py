@@ -19,7 +19,7 @@ from airgamecontroller.custom_models import available_models, local_data, read_m
 from airgamecontroller.profiles_ui import ModelsPage, confirm_deletion
 from airgamecontroller.training_ui import TrainingPage
 from airgamecontroller.user_data import delete_all_data
-from gesture_keys import gesture_scores
+from airgamecontroller.gesture_keys import gesture_scores
 
 
 PAGES = ("Play", "Models/Profiles", "Gestures", "Bindings", "Settings")
